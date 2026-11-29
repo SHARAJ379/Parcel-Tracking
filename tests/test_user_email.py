@@ -320,3 +320,22 @@ def test_account_page_still_loads_without_the_migration(ctx, monkeypatch) -> Non
 
     assert page.status_code == 200
     assert "not available right now" in page.text
+
+
+# ---------- Logs that explain how an email was routed ----------
+
+
+def test_logs_say_whether_the_address_was_personal(ctx, caplog) -> None:
+    reply_with_shipment(ctx)
+    with caplog.at_level("INFO", logger="app"):
+        post_email(ctx, payload_to(ALICE_ADDRESS))
+    assert "addressed to a personal address" in caplog.text
+    assert ALICE_TAG not in caplog.text  # the tag itself is never logged
+
+
+def test_logs_warn_when_the_base_address_is_missing(ctx, monkeypatch, caplog) -> None:
+    monkeypatch.delenv("CLOUDMAILIN_ADDRESS")
+    with caplog.at_level("INFO", logger="app"):
+        post_email(ctx, payload_to(ALICE_ADDRESS))
+    assert "CLOUDMAILIN_ADDRESS is not set" in caplog.text
+    assert "addressed to a shared address" in caplog.text

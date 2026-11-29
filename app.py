@@ -1800,6 +1800,9 @@ def receive_inbound_email(
     log_owner = None
     base = plus_base_address()
     tag = recipient_tag(email, base) if base else None
+    if base is None:
+        logger.warning("CLOUDMAILIN_ADDRESS is not set: personal forwarding addresses are off.")
+    logger.info("Inbound email addressed to a %s address.", "personal" if tag else "shared")
     if tag:
         profile = accounts.find_profile_by_tag(db, tag)
         if profile is None:
