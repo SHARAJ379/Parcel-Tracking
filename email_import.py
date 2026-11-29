@@ -191,12 +191,19 @@ def sender_rejection(email: InboundEmail) -> str | None:
 
 def plus_base_address() -> tuple[str, str] | None:
     """(local part, domain) of CLOUDMAILIN_ADDRESS, the address without a tag.
-    None when it is not configured, which switches per-user addresses off."""
-    address = parseaddr(os.getenv("CLOUDMAILIN_ADDRESS", ""))[1].strip().lower()
-    local, _, domain = address.partition("@")
-    if not local or not domain or "+" in local:
+
+    None only when the setting is empty, which switches personal addresses
+    off. Common slips are forgiven: surrounding quotes, a copied "+tag" part,
+    and a local part without the domain (CloudMailin addresses always end in
+    @cloudmailin.net).
+    """
+    raw = os.getenv("CLOUDMAILIN_ADDRESS", "").strip().strip("\"'").strip().lower()
+    address = parseaddr(raw)[1] or raw
+    local, at, domain = address.partition("@")
+    local = local.split("+")[0].strip()
+    if not local:
         return None
-    return local, domain
+    return local, (domain.strip() if at and domain.strip() else "cloudmailin.net")
 
 
 def _tag_in(value: Any, base: tuple[str, str]) -> str | None:

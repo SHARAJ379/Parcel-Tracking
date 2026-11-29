@@ -337,5 +337,45 @@ def test_logs_warn_when_the_base_address_is_missing(ctx, monkeypatch, caplog) ->
     monkeypatch.delenv("CLOUDMAILIN_ADDRESS")
     with caplog.at_level("INFO", logger="app"):
         post_email(ctx, payload_to(ALICE_ADDRESS))
-    assert "CLOUDMAILIN_ADDRESS is not set" in caplog.text
+    assert "CLOUDMAILIN_ADDRESS is missing or empty" in caplog.text
     assert "addressed to a shared address" in caplog.text
+
+
+# ---------- The CLOUDMAILIN_ADDRESS setting is forgiving ----------
+
+
+@pytest.mark.parametrize(
+    "configured",
+    [
+        "abc123@cloudmailin.net",
+        "ABC123@CloudMailin.net",
+        "abc123+test@cloudmailin.net",  # a tagged address copied by mistake
+        '"abc123@cloudmailin.net"',  # quotes pasted into Vercel
+        "  abc123@cloudmailin.net  ",
+        "abc123",  # local part only
+    ],
+)
+def test_base_address_accepts_common_ways_of_writing_it(monkeypatch, configured) -> None:
+    monkeypatch.setenv("CLOUDMAILIN_ADDRESS", configured)
+
+    assert email_import.plus_base_address() == ("abc123", "cloudmailin.net")
+
+
+@pytest.mark.parametrize("configured", ["", "   ", '""', "@cloudmailin.net"])
+def test_base_address_is_off_only_when_empty(monkeypatch, configured) -> None:
+    monkeypatch.setenv("CLOUDMAILIN_ADDRESS", configured)
+
+    assert email_import.plus_base_address() is None
+
+
+def test_missing_profiles_table_returns_a_retryable_503(ctx, monkeypatch) -> None:
+    def broken(tag):
+        raise RuntimeError("relation profiles does not exist")
+
+    monkeypatch.setattr(accounts, "find_profile_by_tag", lambda db, tag: broken(tag))
+
+    response = post_email(ctx, payload_to(ALICE_ADDRESS))
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "profiles_unavailable"
+    assert ctx.gemini.calls == []

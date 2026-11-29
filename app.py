@@ -1801,10 +1801,22 @@ def receive_inbound_email(
     base = plus_base_address()
     tag = recipient_tag(email, base) if base else None
     if base is None:
-        logger.warning("CLOUDMAILIN_ADDRESS is not set: personal forwarding addresses are off.")
+        logger.warning(
+            "CLOUDMAILIN_ADDRESS is missing or empty (variable present: %s): "
+            "personal forwarding addresses are off.",
+            "CLOUDMAILIN_ADDRESS" in os.environ,
+        )
     logger.info("Inbound email addressed to a %s address.", "personal" if tag else "shared")
     if tag:
-        profile = accounts.find_profile_by_tag(db, tag)
+        try:
+            profile = accounts.find_profile_by_tag(db, tag)
+        except Exception as exc:
+            # Most likely the accounts migration has not been run. 503 makes
+            # CloudMailin retry later instead of dropping the email.
+            logger.error("Could not look up the profile (%s). Was the migration run?", type(exc).__name__)
+            raise api_error(
+                503, "profiles_unavailable", "The email could not be processed now. Try again later."
+            ) from None
         if profile is None:
             rejection = "unknown_recipient"
         else:
