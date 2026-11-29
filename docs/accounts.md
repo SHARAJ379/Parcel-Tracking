@@ -34,6 +34,28 @@ browser ──email + password──► /login ──► Supabase Auth checks th
 Routes: `GET/POST /signup`, `GET/POST /login`, `POST /logout`, `GET /parcels`
 (My parcels), `GET /account` (forwarding address and import log).
 
+## Roles and navigation
+
+| Role | Navigation | How it is recognised |
+|---|---|---|
+| Visitor (signed out) | Assistant, Sign in, API guide | no session cookie |
+| Customer (signed in) | Assistant, Parcels, Account, Sign out | `parcel_user_session` cookie |
+| Admin | the page's usual links plus **Admin** | `parcel_admin_session` cookie, from the admin password |
+
+API guide is also in the footer for everyone. The Admin link appears only while
+an admin session is valid, and `/admin` is still reached by URL and protected by
+the admin password.
+
+**Hiding a link is not the protection.** Every `/admin` route calls
+`require_admin` first, which accepts only a valid admin cookie. A customer
+cookie, a customer cookie copied into the admin cookie's name, or an admin
+cookie signed with another secret all get a redirect to `/admin/login`, and
+nothing is created, changed or revoked. A customer's own session only ever
+filters data by their own user id, whatever parameters are added to the URL, and
+API routes accept API keys only, never the browser cookie. `tests/test_roles.py`
+checks each of these, and fails if a new `/admin` route is added without being
+covered.
+
 ## Email confirmation (known limitation)
 
 "Confirm email" is **turned off** in Supabase for the demo. Supabase's built-in

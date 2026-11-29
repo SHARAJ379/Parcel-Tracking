@@ -417,6 +417,18 @@ def current_user(request: Request) -> dict | None:
 templates.env.globals["current_user"] = current_user
 
 
+def current_admin(request: Request) -> dict | None:
+    """The admin session, or None. Used only to decide whether the nav shows
+    the Admin link; every admin route still checks it again in require_admin."""
+    cookie = request.cookies.get(ADMIN_SESSION_COOKIE)
+    if not cookie or not os.getenv("SESSION_SECRET"):
+        return None
+    return decode_admin_session(cookie)
+
+
+templates.env.globals["current_admin"] = current_admin
+
+
 def require_user(request: Request) -> dict:
     user = current_user(request)
     if user is None:
