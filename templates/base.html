@@ -37,9 +37,19 @@
     <div class="header-inner">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"></span>Parcel Tracking</a>
       <nav class="site-nav" aria-label="Main navigation">
+        {% set session_user = current_user(request) %}
         <a href="/" {% if request.url.path == "/" %}aria-current="page"{% endif %}>Assistant</a>
+        {% if session_user %}<a href="/parcels" {% if request.url.path == "/parcels" %}aria-current="page"{% endif %}>Parcels</a><a href="/account" {% if request.url.path == "/account" %}aria-current="page"{% endif %}>Account</a>{% endif %}
         <a href="/docs-guide" {% if request.url.path == "/docs-guide" %}aria-current="page"{% endif %}>API guide</a>
         <a href="/admin" {% if request.url.path.startswith("/admin") %}aria-current="page"{% endif %}>Admin</a>
+        {% if session_user %}
+        <form method="post" action="/logout" class="nav-form" data-clear-recent>
+          <input type="hidden" name="csrf_token" value="{{ session_user.csrf }}">
+          <button type="submit" class="nav-button">Sign out</button>
+        </form>
+        {% else %}
+        <a href="/login" {% if request.url.path in ["/login", "/signup"] %}aria-current="page"{% endif %}>Sign in</a>
+        {% endif %}
       </nav>
       <button class="theme-toggle" type="button" data-theme-toggle aria-label="Switch colour theme">
         <svg class="icon-moon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>

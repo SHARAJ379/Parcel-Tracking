@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from postgrest.exceptions import APIError as PostgrestAPIError
 
+import accounts
 import app as app_module
 import email_import
 import sample_emails as samples
@@ -128,6 +129,7 @@ class MemoryDatabase:
                 ):
                     raise PostgrestAPIError({"code": "23505", "message": "duplicate"})
             parcel = self.add_parcel(
+                owner_id=p["p_owner_id"],
                 tracking_id=p["p_tracking_id"],
                 status=p["p_status"],
                 eta=p["p_eta"],
@@ -219,6 +221,17 @@ def env(monkeypatch):
     monkeypatch.delenv("INBOUND_REQUIRE_SPF", raising=False)
     monkeypatch.setenv("GEMINI_MODEL", "test-model")
     monkeypatch.setenv("SESSION_SECRET", "test-session-secret-0123456789")
+    monkeypatch.setenv("SAMPLE_OWNER_ID", OWNER_ID)
+
+
+def sign_in_as_owner(ctx) -> None:
+    """Imported parcels belong to OWNER_ID and are private, so the lookups below
+    are made as that user (the signed cookie is built directly, no password)."""
+    user = accounts.AccountUser(id=OWNER_ID, email="owner@example.com")
+    ctx.client.cookies.set(
+        accounts.USER_COOKIE,
+        accounts.encode_user_session(user, "test-session-secret-0123456789"),
+    )
 
 
 @pytest.fixture
@@ -594,6 +607,12 @@ def test_chat_and_page_find_parcels_by_order_id_or_awb(email_client) -> None:
     email_client.db.add_parcel(tracking_id="EM-7K2Q9P", order_id="403-1234567-7654321",
                                awb_number="361234567890", status="in_transit", source="email")
     email_client.gemini.replies.append("Your parcel is in transit.")
+    # Not a demo parcel and nobody is signed in: it looks like it does not exist.
+    anonymous = email_client.client.post(
+        "/ui/assistant", json={"question": "Where is 403-1234567-7654321?"}
+    )
+    assert anonymous.status_code == 404
+    sign_in_as_owner(email_client)
     response = email_client.client.post(
         "/ui/assistant", json={"question": "Where is 403-1234567-7654321?"}
     )
@@ -609,6 +628,7 @@ def test_order_id_with_several_shipments_asks_which_one(email_client) -> None:
     for awb in ("FMPP1234567890", "FMPP1234567891"):
         email_client.db.add_parcel(tracking_id=awb, awb_number=awb, order_id="OD123456789012345678",
                                    source="email")
+    sign_in_as_owner(email_client)
     response = email_client.client.post(
         "/ui/assistant", json={"question": "Where is OD123456789012345678?"}
     )
@@ -677,6 +697,7 @@ def test_email_eta_shows_date_on_panel_admin_and_chat_records(email_client, monk
     email_client.db.add_parcel(tracking_id="81234567890", awb_number="81234567890",
                                status="in_transit", source="email",
                                eta="2026-12-04T18:29:00+00:00")
+    sign_in_as_owner(email_client)
     page = email_client.client.get("/", params={"tracking_id": "81234567890"})
     assert "04 Dec 2026" in page.text and "11:59 PM" not in page.text
 

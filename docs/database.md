@@ -68,3 +68,19 @@ once in the Supabase SQL Editor, after the rate-limit migration. It:
 
 It does not change, delete or reseed existing rows. Deploy the new code only
 after it has run, because the app now reads the new columns.
+
+## User accounts migration
+
+Run
+[`supabase/migrations/20261129100000_user_accounts.sql`](../supabase/migrations/20261129100000_user_accounts.sql)
+once in the Supabase SQL Editor, after the email import migration. It:
+
+- creates the `profiles` table (one row per Supabase Auth user: email and a
+  random `forward_tag`), with RLS on and access only for the service role;
+- adds a nullable `owner_id` to `email_imports` and an index (existing rows
+  stay `NULL`, meaning "admin").
+
+It does not change, delete or reseed existing rows. Also turn off "Confirm
+email" in Supabase for the demo (see [accounts.md](./accounts.md)). Signing in,
+My parcels and the privacy rules work without this migration; only "My
+account" (the forwarding address) and per-user email import need it.

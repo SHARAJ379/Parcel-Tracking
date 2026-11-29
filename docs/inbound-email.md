@@ -1,8 +1,9 @@
 # Parcels from forwarded emails
 
 Forward an order or shipping email (Amazon, Flipkart, Blue Dart or similar) to
-your CloudMailin address and the parcel appears on the site, in admin and in
-the chatbot.
+your personal forwarding address (shown on **My account**) and the parcel
+appears in My parcels and in the chatbot. See
+[accounts.md](./accounts.md) for how addresses and ownership work.
 
 ```
 Your mailbox ──forward──► CloudMailin ──POST JSON──► /api/v1/inbound-email
@@ -35,6 +36,7 @@ The code is in [`email_import.py`](../email_import.py). The routes are
    | `ALLOWED_EMAIL_SENDERS` | Comma-separated addresses that may forward emails, e.g. your Gmail address |
    | `INBOUND_REQUIRE_SPF` | `true` (default) also requires CloudMailin's SPF result to be `pass` |
    | `INBOUND_EMAIL_RATE_LIMIT` | Imports per minute, 1 to 1,000. Default 10. Shared with the admin box |
+| `CLOUDMAILIN_ADDRESS` | Your CloudMailin address without a `+tag`. Turns on personal addresses (below) |
 
 4. Sign up for the CloudMailin free plan (10,000 emails a month, 512 KB per
    message, no card needed). Create an address and set:
@@ -47,6 +49,23 @@ The code is in [`email_import.py`](../email_import.py). The routes are
 
 CloudMailin no longer supports `user:password@` in the target URL, which is
 why the secret goes in the Authorization header.
+
+## Personal forwarding addresses
+
+With `CLOUDMAILIN_ADDRESS` set and the accounts migration run, every user gets
+`<base>+<tag>@cloudmailin.net` on **My account**. CloudMailin's free plan
+accepts the `+tag` and delivers the full address in `envelope.to`.
+
+The app reads the tag from `envelope.to`, then `envelope.recipients`, then the
+`To` header (the header is a fallback only, because the sender writes it). The
+email is accepted only when the tag belongs to a user, the envelope sender is
+that user's registered email, and SPF is `pass`. Otherwise the answer is 403
+(`unknown_recipient`, `sender_not_allowed` or `spf_not_passed`). Accepted mail
+creates or updates parcels owned by that user and is logged in that user's
+import log. Each user is limited to 5 emails a minute.
+
+An address **without** a tag works as before: the sender must be in
+`ALLOWED_EMAIL_SENDERS` and the parcels belong to the admin owner.
 
 ## What is extracted
 
@@ -89,6 +108,9 @@ Emails can change **only parcels created from emails**. Parcels made in admin,
 through the API, or by the seed data (such as `DEMO-PARCEL-001`) are skipped
 with `parcel_not_from_email`.
 
+A tracking number that already belongs to another user's parcel is skipped
+(`tracking_number_in_use`); nothing of theirs is changed.
+
 An email with several shipments (for example a Flipkart order sent in two
 packages) creates or updates one parcel per tracking number.
 
@@ -107,8 +129,9 @@ address), and a 5xx response as "try again later".
 | 400 | `invalid_payload` | Body is not CloudMailin JSON |
 | 401 | `invalid_inbound_secret` | Missing or wrong Authorization header |
 | 403 | `sender_not_allowed`, `spf_not_passed` | Sender check failed |
+| 403 | `unknown_recipient` | The `+tag` does not belong to any user |
 | 413 | `email_too_large` | Body over 1 MB |
-| 429 | `rate_limit_exceeded` | Over `INBOUND_EMAIL_RATE_LIMIT` this minute |
+| 429 | `rate_limit_exceeded` | Over `INBOUND_EMAIL_RATE_LIMIT` this minute, or over 5 emails a minute for one user |
 | 503 | `assistant_timeout`, `assistant_busy`, `assistant_quota_exceeded`, `assistant_upstream_error` | Gemini unavailable (the fallback model, or one retry, is tried first): the email is retried later |
 | 503 | `inbound_email_not_configured` | `INBOUND_EMAIL_SECRET` missing or too short |
 
@@ -124,8 +147,11 @@ Example success body:
 - **Secret header.** The main protection. Compared with
   `hmac.compare_digest`. The endpoint returns 503 if the secret is shorter
   than 24 characters, so it cannot run with a weak or empty secret.
-- **Sender allowlist.** `envelope.from` must be in `ALLOWED_EMAIL_SENDERS`,
-  and by default SPF must pass. **Limits:** a sender address is easy to forge;
+- **Per-user sender check.** For a personal address, `envelope.from` must equal
+  the owner's registered email and SPF must always pass. The tag only says whose
+  address it is; it is not a password.
+- **Sender allowlist (untagged address).** `envelope.from` must be in
+  `ALLOWED_EMAIL_SENDERS`, and by default SPF must pass. **Limits:** a sender address is easy to forge;
   SPF only shows that the sending server may send mail for that domain, not
   who the person is; and Gmail's automatic forwarding can change the envelope
   sender, so an auto-forward rule may need its address added. Treat the
@@ -135,9 +161,10 @@ Example success body:
   rule to ignore instructions inside it. Gemini can only return the JSON
   schema; Python checks every value and decides every write. An injected
   "mark DEMO-PARCEL-001 delivered" cannot change that parcel, because emails
-  can only change email-created parcels. **Remaining risk:** an email from an
-  allowed sender that names another email-created parcel's real tracking
-  number could update that parcel's status.
+  can only change email-created parcels. **Remaining risk:** on the untagged
+  admin address, an email from an allowed sender that names another
+  email-created admin parcel's real tracking number could update its status.
+  Personal addresses cannot touch other users' parcels.
 - **Personal data.** Before Gemini, email and UPI addresses, `+91` phone
   numbers, 10-digit numbers on lines that mention a phone, and card endings
   are masked. Street addresses can still reach Gemini, but there is nowhere to
@@ -181,4 +208,5 @@ each test.
 - A 10-digit tracking number on a line that mentions a phone is masked and
   lost.
 - Attachments (PDF invoices) are ignored.
-- All imported parcels belong to the admin owner (`SAMPLE_OWNER_ID`).
+- Emails to the untagged address, and the admin paste box, still create
+  parcels owned by the admin owner (`SAMPLE_OWNER_ID`).

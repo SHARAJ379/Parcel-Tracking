@@ -12,7 +12,7 @@
 
     <div class="chat-log" data-chat-log role="log" aria-live="polite" aria-label="Conversation">
       <div class="msg msg-assistant">
-        <p class="bubble">{% if parcel %}You’re viewing {{ parcel.tracking_id }}. Ask me anything about its status or delivery.{% else %}Hello. Send me your tracking ID, for example “Where is DEMO-PARCEL-001?”, and I’ll check its records.{% endif %}</p>
+        <p class="bubble">{% if parcel %}You’re viewing {{ parcel.tracking_id }}. Ask me anything about its status or delivery.{% elif current_user(request) %}Hello. Send me a tracking ID from your parcels, for example “Where is DEMO-PARCEL-001?”, and I’ll check its records.{% else %}Hello. Send me a tracking ID, for example “Where is DEMO-PARCEL-001?”. Sign in to ask about your own parcels.{% endif %}</p>
         <time class="msg-time" data-time-now></time>
       </div>
     </div>
@@ -68,6 +68,8 @@
       </section>
       {% elif parcel %}
       {% include "_parcel_panel.html" %}
+      {% elif status_only %}
+      {% include "_parcel_status_only.html" %}
       {% else %}
       <section class="parcel-card parcel-empty">
         <p class="eyebrow">No parcel selected</p>

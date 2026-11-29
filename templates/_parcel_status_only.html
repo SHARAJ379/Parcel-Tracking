@@ -1,0 +1,18 @@
+{# Public view of a parcel that is not the visitor's: status, ETA and last update only. #}
+{% set status_text = status_only.status|replace('_', ' ')|capitalize %}
+<section class="parcel-card status-tone-{{ status_only.status|replace('_', '-') }}" aria-labelledby="parcel-title">
+  <header class="parcel-card-head">
+    <p class="eyebrow">Tracking ID</p>
+    <h2 id="parcel-title" class="tracking-code">{{ status_only.tracking_id }}</h2>
+  </header>
+  <div class="parcel-status">
+    <p class="parcel-status-label"><span class="status-dot" aria-hidden="true"></span>{{ status_text }}</p>
+    {% if status_only.status != "delivered" %}
+    <p class="parcel-eta"><span>Estimated arrival</span> {{ status_only.eta|ist_eta }}</p>
+    {% endif %}
+  </div>
+  <dl class="parcel-facts">
+    <div><dt>Last update</dt><dd>{{ status_only.updated_at|ist_datetime }}</dd></div>
+  </dl>
+  <p class="empty-state">Only the status is public. {% if current_user(request) %}This parcel is not in your account.{% else %}<a href="/login">Sign in</a> to see the full details of your own parcels.{% endif %}</p>
+</section>

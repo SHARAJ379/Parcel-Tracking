@@ -5,15 +5,16 @@
 <section class="docs-heading">
   <h1>Privacy policy</h1>
   <p>What this service collects, who receives it, and how to ask for it to be removed.</p>
-  <p>Last updated 27 November 2026. This is a university project and this policy has not been reviewed by a lawyer.</p>
+  <p>Last updated 29 November 2026. This is a university project and this policy has not been reviewed by a lawyer.</p>
 </section>
 <div class="docs-content">
   <section class="docs-section">
     <h2>What we collect</h2>
-    <p>There are no visitor accounts or sign-up forms. The service stores:</p>
+    <p>You can use the assistant without an account. If you create one, the service stores:</p>
     <ul>
+      <li><strong>Account:</strong> your email address and password. Supabase Auth holds the password as a hash; this app never stores it. A profile row keeps your email and a random code used in your personal forwarding address.</li>
       <li><strong>Parcel records:</strong> tracking ID, status, expected delivery time, destination, and timeline events (description, location, time). Parcels imported from email also store the courier, order ID, courier tracking number, item names and delivery city.</li>
-      <li><strong>Email import log:</strong> time, result, reason, the sender's domain, a one-way hash of the email's Message-ID and the tracking IDs found. The email itself, its subject, the full sender address, phone numbers, street addresses and payment details are not stored.</li>
+      <li><strong>Email import log:</strong> (shown only to the account it belongs to) time, result, reason, the sender's domain, a one-way hash of the email's Message-ID and the tracking IDs found. The email itself, its subject, the full sender address, phone numbers, street addresses and payment details are not stored.</li>
       <li><strong>Rate-limit counters:</strong> a one-way SHA-256 hash of your IP address, or the ID of an API key, with a request count per minute. Your IP address itself is not stored.</li>
       <li><strong>API keys:</strong> only a hash and a short prefix of each key, never the key itself. The administrator also stores the key name and scopes.</li>
       <li><strong>Webhooks:</strong> the endpoint URL, its signing secret, and a log of each delivery attempt (payload and the response received).</li>
@@ -26,7 +27,8 @@
   <section class="docs-section">
     <h2>Cookies and browser storage</h2>
     <ul>
-      <li>Administrators receive a signed session cookie that lasts eight hours. It is used only for sign-in and is not sent for visitors.</li>
+      <li>Administrators receive a signed session cookie that lasts eight hours. Signed-in users receive a signed cookie that lasts 24 hours. The sign-in and sign-up pages set a short-lived cookie that protects their form. These are used only for sign-in.</li>
+      <li>Your browser remembers the last few tracking IDs you looked up. The list stays on your device and is cleared when you sign out.</li>
       <li>Your light or dark theme choice is kept in your browser's local storage. It never leaves your device.</li>
     </ul>
     <p>There is no advertising or analytics tracking.</p>
@@ -45,11 +47,11 @@
   </section>
   <section class="docs-section">
     <h2>How long data is kept</h2>
-    <p>Parcel records, webhook logs and rate-limit counters stay in the database until the administrator deletes them. There is no automatic deletion yet. Vercel keeps its own logs for the period set by its plan.</p>
+    <p>Accounts, parcel records, webhook logs and rate-limit counters stay in the database until the administrator deletes them. There is no automatic deletion yet. Vercel keeps its own logs for the period set by its plan.</p>
   </section>
   <section class="docs-section">
     <h2>Deletion and questions</h2>
-    <p>To ask for a parcel record or other data to be removed, or to ask what is held about a tracking ID, contact the project owner, Sharaj R Shetty, and include the tracking ID. Under laws such as the GDPR and India's DPDP Act you may also ask to see or correct your data.</p>
+    <p>To ask for your account, a parcel record or other data to be removed, or to ask what is held about a tracking ID, contact the project owner, Sharaj R Shetty, and include the tracking ID. Under laws such as the GDPR and India's DPDP Act you may also ask to see or correct your data.</p>
   </section>
 </div>
 {% endblock %}

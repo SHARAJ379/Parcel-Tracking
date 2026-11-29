@@ -72,6 +72,16 @@ Content-Security-Policy that allows only this site's scripts (plus the hashed
 inline theme script), Google Fonts, and no framing. `/docs` skips the CSP
 because Swagger UI loads from a CDN. Vercel adds HSTS.
 
+## Accounts and privacy
+
+The `/api/v1` routes are unchanged: an API key sees only its own owner's
+parcels. The website has user accounts (see [accounts.md](./accounts.md)):
+signed-in users see only their own parcels in My parcels and the chat, anyone
+sees the `DEMO-PARCEL-*` demo parcels, and a parcel that is not yours shows
+status, ETA and last update only (looked up by tracking ID). The browser routes
+(`/login`, `/signup`, `/logout`, `/parcels`, `/account`, `/ui/assistant`) use a
+session cookie and are not part of the API; use API keys from other apps.
+
 ## Webhooks
 
 The webhook API uses write scope for registration/deletion and read scope for

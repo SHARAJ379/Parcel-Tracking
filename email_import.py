@@ -17,7 +17,7 @@ import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
-from email.utils import parseaddr
+from email.utils import getaddresses, parseaddr
 from html.parser import HTMLParser
 from typing import Any, Literal
 
@@ -119,6 +119,10 @@ class ImportOutcome:
 class InboundEnvelope(BaseModel):
     from_: str = Field(default="", alias="from", max_length=320)
     spf: dict[str, Any] | None = None
+    # Where the SMTP server delivered the mail. "to" is one address;
+    # "recipients" lists every address of the transaction.
+    to: Any = None
+    recipients: Any = None
 
 
 class InboundEmail(BaseModel):
@@ -175,6 +179,57 @@ def sender_rejection(email: InboundEmail) -> str | None:
     if sender_address(email) not in allowed_senders():
         return "sender_not_allowed"
     if spf_required() and (email.envelope.spf or {}).get("result") != "pass":
+        return "spf_not_passed"
+    return None
+
+
+# ---------- Per-user forwarding address ----------
+# Every user has an address like  <base>+<tag>@cloudmailin.net . The tag is a
+# random string stored in profiles.forward_tag. CloudMailin keeps the +tag in
+# the recipient address (envelope.to), so the tag is read from there.
+
+
+def plus_base_address() -> tuple[str, str] | None:
+    """(local part, domain) of CLOUDMAILIN_ADDRESS, the address without a tag.
+    None when it is not configured, which switches per-user addresses off."""
+    address = parseaddr(os.getenv("CLOUDMAILIN_ADDRESS", ""))[1].strip().lower()
+    local, _, domain = address.partition("@")
+    if not local or not domain or "+" in local:
+        return None
+    return local, domain
+
+
+def _tag_in(value: Any, base: tuple[str, str]) -> str | None:
+    """The tag of the first address in `value` that is base+tag@domain."""
+    values = value if isinstance(value, list) else [value]
+    for text in values:
+        if not isinstance(text, str):
+            continue
+        for _, address in getaddresses([text]):
+            local, _, domain = address.strip().lower().partition("@")
+            name, plus, tag = local.partition("+")
+            if plus and name == base[0] and domain == base[1] and 0 < len(tag) <= 64:
+                return tag
+    return None
+
+
+def recipient_tag(email: InboundEmail, base: tuple[str, str]) -> str | None:
+    """Read the tag from envelope.to, then envelope.recipients, then the To
+    header. The envelope is what the mail server really delivered to; the
+    header is only a fallback and is written by the sender."""
+    for source in (email.envelope.to, email.envelope.recipients, email.headers.get("to")):
+        tag = _tag_in(source, base)
+        if tag:
+            return tag
+    return None
+
+
+def user_sender_rejection(email: InboundEmail, registered_email: str) -> str | None:
+    """A user's address accepts mail only from that user's registered email,
+    and SPF must pass (always, whatever INBOUND_REQUIRE_SPF says)."""
+    if sender_address(email) != registered_email.strip().lower():
+        return "sender_not_allowed"
+    if (email.envelope.spf or {}).get("result") != "pass":
         return "spf_not_passed"
     return None
 
@@ -604,8 +659,12 @@ def apply_shipment(db: Client, owner_id: str, shipment: Shipment) -> dict:
         except PostgrestAPIError as exc:
             # 23505 = another email created this parcel a moment ago (or the
             # random reference was taken). Look it up again once.
-            if exc.code != "23505" or attempt == 1:
+            if exc.code != "23505":
                 raise
+            if attempt == 1:
+                # The number belongs to someone else's parcel (tracking IDs
+                # are unique across all users). Nothing of theirs is touched.
+                return {"tracking_id": None, "action": "skipped", "reason": "tracking_number_in_use"}
     raise RuntimeError("unreachable")
 
 
@@ -718,19 +777,22 @@ def record_import(
     message_hash: str | None = None,
     domain: str | None = None,
     tracking_ids: list[str] | None = None,
+    owner_id: str | None = None,
 ) -> None:
-    """Add a row to the import log. It never contains email content."""
+    """Add a row to the import log. It never contains email content.
+    owner_id is the user the email was addressed to (None for the admin)."""
+    row = {
+        "source": source,
+        "result": result,
+        "reason": reason[:200],
+        "message_id_hash": message_hash,
+        "sender_domain": domain,
+        "tracking_ids": tracking_ids or [],
+    }
+    if owner_id:
+        row["owner_id"] = owner_id
     try:
-        db.table("email_imports").insert(
-            {
-                "source": source,
-                "result": result,
-                "reason": reason[:200],
-                "message_id_hash": message_hash,
-                "sender_domain": domain,
-                "tracking_ids": tracking_ids or [],
-            }
-        ).execute()
+        db.table("email_imports").insert(row).execute()
     except Exception:
         # Logging must not turn a finished import into an error.
         logger.exception("Could not record the email import result.")

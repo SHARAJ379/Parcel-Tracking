@@ -8,6 +8,7 @@ import secrets
 import base64
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
+from collections.abc import Callable
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -25,6 +26,7 @@ from postgrest.exceptions import APIError as PostgrestAPIError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from supabase import Client, create_client
 
+import accounts
 from email_import import (
     DATE_ONLY_ETA_TIME,
     EmailImportError,
@@ -34,9 +36,12 @@ from email_import import (
     import_email_text,
     message_id_hash,
     pasted_text,
+    plus_base_address,
+    recipient_tag,
     record_import,
     sender_domain,
     sender_rejection,
+    user_sender_rejection,
 )
 from gemini_utils import generate_with_fallback
 from webhooks import deliver_status_updated, validate_webhook_url
@@ -71,6 +76,15 @@ PARCEL_FIELDS = (
     "source,created_at,updated_at"
 )
 EVENT_FIELDS = "status,description,location,occurred_at"
+# What anyone may see about a parcel that is not theirs: no destination, items,
+# order ID, courier or timeline.
+PUBLIC_STATUS_FIELDS = "tracking_id,status,eta,updated_at"
+# Demo parcels (the seed data) may be opened by everyone, signed in or not.
+DEMO_TRACKING_PREFIX = "DEMO-PARCEL-"
+USER_LOGIN_ATTEMPTS_PER_IP = 10  # per minute; several users can share one IP
+USER_LOGIN_ATTEMPTS_PER_EMAIL = 5  # per minute
+USER_SIGNUPS_PER_IP = 5  # per minute
+USER_EMAIL_IMPORTS_PER_MINUTE = 5  # per user, on top of the shared limit
 
 
 def get_rate_limit_requests() -> int:
@@ -387,6 +401,84 @@ def decode_admin_session(cookie_value: str | None) -> dict | None:
     return payload
 
 
+def current_user(request: Request) -> dict | None:
+    """The signed-in user's session (uid, email, csrf), or None.
+
+    Also used by base.html to show Sign in / Sign out. With no cookie there
+    is nothing to check, so pages work even before SESSION_SECRET is set.
+    """
+    cookie = request.cookies.get(accounts.USER_COOKIE)
+    secret = os.getenv("SESSION_SECRET")
+    if not cookie or not secret:
+        return None
+    return accounts.decode_user_session(cookie, secret)
+
+
+templates.env.globals["current_user"] = current_user
+
+
+def require_user(request: Request) -> dict:
+    user = current_user(request)
+    if user is None:
+        raise HTTPException(status_code=303, headers={"Location": "/login"})
+    return user
+
+
+def cookie_secure() -> bool:
+    return os.getenv("COOKIE_SECURE", "").lower() in {"1", "true", "yes"}
+
+
+def render_auth_form(
+    request: Request, template: str, context: dict, status_code: int = 200
+) -> HTMLResponse:
+    """Render the sign-in or sign-up form with a fresh CSRF token.
+
+    The raw token goes in an httpOnly cookie; the form carries a keyed hash
+    of it (see accounts.py).
+    """
+    token = accounts.new_form_token()
+    response = templates.TemplateResponse(
+        request,
+        template,
+        {**context, "form_token": accounts.form_field_for(token, get_session_secret())},
+        status_code=status_code,
+    )
+    response.set_cookie(
+        accounts.FORM_CSRF_COOKIE,
+        token,
+        max_age=accounts.FORM_CSRF_SECONDS,
+        httponly=True,
+        secure=cookie_secure(),
+        samesite="lax",
+    )
+    return response
+
+
+def check_form_token(request: Request, submitted: str) -> None:
+    if not accounts.form_token_valid(
+        request.cookies.get(accounts.FORM_CSRF_COOKIE), submitted, get_session_secret()
+    ):
+        raise api_error(
+            400,
+            "csrf_validation_error",
+            "The form session is invalid or expired. Reload the page and try again.",
+        )
+
+
+def start_user_session(user: accounts.AccountUser, destination: str) -> RedirectResponse:
+    response = RedirectResponse(destination, status_code=303)
+    response.set_cookie(
+        accounts.USER_COOKIE,
+        accounts.encode_user_session(user, get_session_secret()),
+        max_age=accounts.USER_SESSION_SECONDS,
+        httponly=True,
+        secure=cookie_secure(),
+        samesite="lax",
+    )
+    response.delete_cookie(accounts.FORM_CSRF_COOKIE)
+    return response
+
+
 def require_admin(request: Request) -> dict:
     session = decode_admin_session(request.cookies.get(ADMIN_SESSION_COOKIE))
     if session is None:
@@ -455,6 +547,44 @@ def consume_admin_login_limit(request: Request, db: Client) -> None:
             "rate_limit_exceeded",
             "Too many sign-in attempts. Try again next minute.",
         )
+
+
+def consume_user_auth_limit(
+    request: Request, db: Client, action: str, email: str | None = None
+) -> None:
+    """Limit sign-in and sign-up attempts, per IP and (for sign-in) per email.
+
+    Each counter is a hash such as sha256("user-login:" + IP) in the same
+    rate_limits table the other limits use, so the prefixes keep them apart.
+    The per-email counter slows a password guess spread over many IPs.
+    """
+    window_start = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    client_ip = request.client.host if request.client else "127.0.0.1"
+    counters = [
+        (
+            f"user-{action}:{client_ip}",
+            USER_SIGNUPS_PER_IP if action == "signup" else USER_LOGIN_ATTEMPTS_PER_IP,
+        )
+    ]
+    if email and action == "login":
+        counters.append((f"user-login-email:{email}", USER_LOGIN_ATTEMPTS_PER_EMAIL))
+    for subject, limit in counters:
+        result = db.rpc(
+            "consume_rate_limit",
+            {
+                "p_api_key_id": None,
+                "p_client_ip_hash": hashlib.sha256(subject.encode("utf-8")).hexdigest(),
+                "p_window_start": window_start.isoformat(),
+                "p_limit": limit,
+            },
+        ).execute()
+        if not result.data or not result.data[0]["allowed"]:
+            logger.warning("User %s rate limit reached.", action)
+            raise api_error(
+                429,
+                "rate_limit_exceeded",
+                "Too many attempts. Try again next minute.",
+            )
 
 
 def api_error(status_code: int, code: str, message: str) -> HTTPException:
@@ -686,14 +816,22 @@ def public_tracking(
     db: Client = Depends(get_supabase_client),
 ) -> HTMLResponse:
     consume_public_ip_limit(request, db)
+    user = current_user(request)
     parcel = None
+    status_only = None
     timeline = []
     not_found = False
     lookup_message = None
     if tracking_id:
         try:
-            parcel, timeline = load_parcel(db, [tracking_id])
-            not_found = parcel is None
+            # Full details: your own parcels and the demo parcels.
+            parcel, timeline = load_visible_parcel(
+                db, [tracking_id], user["uid"] if user else None
+            )
+            if parcel is None:
+                # Anyone else's parcel shows status, ETA and last update only.
+                status_only = find_status_only(db, [tracking_id])
+            not_found = parcel is None and status_only is None
         except HTTPException as exc:
             if exc.status_code != 409:
                 raise
@@ -704,6 +842,7 @@ def public_tracking(
         {
             "tracking_id": tracking_id or "",
             "parcel": parcel,
+            "status_only": status_only,
             "timeline": timeline,
             "not_found": not_found,
             "lookup_message": lookup_message,
@@ -740,32 +879,36 @@ def choose_tracking_ids(payload: AssistantRequest) -> list[str]:
 
 
 def find_parcels(
-    db: Client, ids: list[str], owner_id: str | None = None
+    db: Client, ids: list[str], owner_id: str
 ) -> tuple[str | None, list[dict]]:
     """Find parcels by tracking ID, then courier AWB, then shop order ID.
 
     Returns the column that matched and the rows. Only an order ID can match
     several parcels (one order split into several shipments).
     """
-    candidates = list(dict.fromkeys(ids + [i.upper() for i in ids]))
+    candidates = tracking_id_candidates(ids)
     for column in ("tracking_id", "awb_number", "order_id"):
-        query = db.table("parcels").select(PARCEL_FIELDS).in_(column, candidates)
-        if owner_id is not None:
-            query = query.eq("owner_id", owner_id)
-        result = query.limit(10).execute()
+        result = (
+            db.table("parcels")
+            .select(PARCEL_FIELDS)
+            .in_(column, candidates)
+            .eq("owner_id", owner_id)
+            .limit(10)
+            .execute()
+        )
         if result.data:
             return column, result.data
     return None, []
 
 
 def load_parcel(
-    db: Client, tracking_ids: list[str], owner_id: str | None = None
+    db: Client, tracking_ids: list[str], owner_id: str
 ) -> tuple[dict | None, list[dict]]:
     """Read one parcel and its timeline. IDs are matched as typed or uppercase.
 
-    owner_id limits API-key callers to their own parcels; the public page and
-    chat pass None because anyone with a tracking ID may track that parcel.
-    An order ID with several shipments raises 409 listing their tracking IDs.
+    owner_id limits the lookup to one owner's parcels (a signed-in user, or an
+    API key's owner). The public page and chat go through
+    load_visible_parcel instead. An order ID with several shipments raises 409 listing their tracking IDs.
     """
     column, matches = find_parcels(db, tracking_ids, owner_id)
     if not matches:
@@ -779,6 +922,10 @@ def load_parcel(
             f"{listed}. Please use one of these tracking IDs.",
         )
     parcel = matches[0]
+    return parcel, load_timeline(db, parcel)
+
+
+def load_timeline(db: Client, parcel: dict) -> list[dict]:
     event_result = (
         db.table("parcel_events")
         .select(EVENT_FIELDS)
@@ -786,7 +933,62 @@ def load_parcel(
         .order("occurred_at", desc=False)
         .execute()
     )
-    return parcel, event_result.data or []
+    return event_result.data or []
+
+
+def tracking_id_candidates(ids: list[str]) -> list[str]:
+    """IDs as typed plus uppercase, because tracking IDs are stored uppercase."""
+    return list(dict.fromkeys(ids + [i.upper() for i in ids]))
+
+
+def find_demo_parcel(db: Client, ids: list[str]) -> dict | None:
+    """A demo parcel (DEMO-PARCEL-*, owned by the admin owner) by tracking ID.
+
+    Only the tracking_id column is searched, so an order ID cannot be used to
+    list other parcels of the admin owner.
+    """
+    result = (
+        db.table("parcels")
+        .select(PARCEL_FIELDS)
+        .in_("tracking_id", tracking_id_candidates(ids))
+        .eq("owner_id", admin_owner_id())
+        .limit(1)
+        .execute()
+    )
+    if result.data and result.data[0]["tracking_id"].startswith(DEMO_TRACKING_PREFIX):
+        return result.data[0]
+    return None
+
+
+def load_visible_parcel(
+    db: Client, ids: list[str], user_id: str | None
+) -> tuple[dict | None, list[dict]]:
+    """The parcel (with timeline) this visitor may see in full, else (None, []).
+
+    A signed-in user sees their own parcels. Everyone sees the demo parcels.
+    Any other parcel looks exactly like one that does not exist.
+    """
+    if user_id:
+        parcel, timeline = load_parcel(db, ids, user_id)
+        if parcel:
+            return parcel, timeline
+    demo = find_demo_parcel(db, ids)
+    if demo:
+        return demo, load_timeline(db, demo)
+    return None, []
+
+
+def find_status_only(db: Client, ids: list[str]) -> dict | None:
+    """Public tracking: status, ETA and last update of any parcel, found by
+    tracking ID only (not AWB or order ID, which are easier to guess)."""
+    result = (
+        db.table("parcels")
+        .select(PUBLIC_STATUS_FIELDS)
+        .in_("tracking_id", tracking_id_candidates(ids))
+        .limit(1)
+        .execute()
+    )
+    return result.data[0] if result.data else None
 
 
 def records_for_model(parcel: dict, timeline: list[dict]) -> dict:
@@ -914,24 +1116,26 @@ def generate_assistant_answer(
 
 def answer_chat(
     payload: AssistantRequest,
-    db: Client,
     gemini_client: genai.Client,
-    owner_id: str | None = None,
+    lookup: Callable[[list[str]], tuple[dict | None, list[dict]]],
+    not_found_hint: str = "",
 ) -> tuple[dict, dict | None, list[dict]]:
     """Shared by the home page chat and POST /api/v1/assistant.
 
-    Returns the JSON data for the response, plus the parcel and timeline.
-    The database is only read here; the assistant cannot change anything.
+    `lookup` decides which parcels the caller may see (a signed-in user's own
+    plus the demo parcels, or an API key owner's). Everything the model is
+    told comes from it. Returns the JSON data for the response, plus the
+    parcel and timeline. The database is only read here.
     """
     tracking_ids = choose_tracking_ids(payload)
     parcel, timeline = None, []
     if tracking_ids:
-        parcel, timeline = load_parcel(db, tracking_ids, owner_id)
+        parcel, timeline = lookup(tracking_ids)
         if parcel is None:
             raise api_error(
                 404,
                 "parcel_not_found",
-                f"No parcel matches tracking ID {tracking_ids[0]}.",
+                f"No parcel matches tracking ID {tracking_ids[0]}.{not_found_hint}",
             )
     records = records_for_model(parcel, timeline) if parcel else None
     answer = generate_assistant_answer(
@@ -954,7 +1158,14 @@ def ask_public_parcel_assistant(
     gemini_client: genai.Client = Depends(get_gemini_client),
 ) -> dict:
     consume_public_ip_limit(request, db)
-    data, parcel, timeline = answer_chat(payload, db, gemini_client)
+    user = current_user(request)
+    user_id = user["uid"] if user else None
+    data, parcel, timeline = answer_chat(
+        payload,
+        gemini_client,
+        lambda ids: load_visible_parcel(db, ids, user_id),
+        "" if user else " If it is your parcel, sign in first.",
+    )
     # The page swaps in this server-rendered (auto-escaped) panel, so the
     # status and timeline beside the chat always match the parcel discussed.
     if parcel:
@@ -962,6 +1173,148 @@ def ask_public_parcel_assistant(
             parcel=parcel, timeline=timeline
         )
     return {"success": True, "data": data}
+
+
+LOGIN_NOTICES = {
+    "confirm_email": "Account created. Open the confirmation link sent to your email, then sign in.",
+    "signed_out": "You have signed out.",
+}
+
+
+@app.get("/login", response_class=HTMLResponse)
+def login_page(request: Request, notice: str | None = None) -> HTMLResponse:
+    if current_user(request):
+        return RedirectResponse("/parcels", status_code=303)
+    return render_auth_form(
+        request,
+        "login.html",
+        {"error": None, "email": "", "notice": LOGIN_NOTICES.get(notice or "")},
+    )
+
+
+@app.post("/login")
+def login(
+    request: Request,
+    email: str = Form(..., max_length=254),
+    password: str = Form(..., max_length=200),
+    form_token: str = Form(""),
+    db: Client = Depends(get_supabase_client),
+) -> HTMLResponse:
+    check_form_token(request, form_token)
+    email = accounts.normalise_email(email)
+    consume_user_auth_limit(request, db, "login", email)
+    try:
+        user = accounts.check_password(email, password)
+    except accounts.AccountError as exc:
+        # One message for a wrong password and an unknown email.
+        error, status = {
+            "invalid_credentials": ("Invalid email or password.", 401),
+            "email_not_confirmed": ("Confirm your email address first, then sign in.", 401),
+            "rate_limited": ("Too many attempts. Try again in a few minutes.", 429),
+        }.get(exc.code, ("Sign-in is not available right now. Please try again.", 503))
+        return render_auth_form(
+            request, "login.html", {"error": error, "email": email, "notice": None}, status
+        )
+    return start_user_session(user, "/parcels")
+
+
+@app.get("/signup", response_class=HTMLResponse)
+def signup_page(request: Request) -> HTMLResponse:
+    if current_user(request):
+        return RedirectResponse("/parcels", status_code=303)
+    return render_auth_form(request, "signup.html", {"error": None, "email": ""})
+
+
+@app.post("/signup")
+def signup(
+    request: Request,
+    email: str = Form(..., max_length=254),
+    password: str = Form(..., max_length=200),
+    form_token: str = Form(""),
+    db: Client = Depends(get_supabase_client),
+) -> HTMLResponse:
+    check_form_token(request, form_token)
+    email = accounts.normalise_email(email)
+    consume_user_auth_limit(request, db, "signup")
+    problem = accounts.email_problem(email) or accounts.password_problem(password)
+    status = 400
+    if not problem:
+        try:
+            user, signed_in = accounts.create_account(email, password)
+        except accounts.AccountError as exc:
+            problem, status = {
+                "email_taken": ("An account with this email already exists. Try signing in.", 409),
+                "weak_password": ("That password is too weak. Choose a longer one.", 400),
+                "rate_limited": ("Too many attempts. Try again in a few minutes.", 429),
+            }.get(exc.code, ("Sign-up is not available right now. Please try again.", 503))
+        else:
+            if not signed_in:
+                # "Confirm email" is on in Supabase: the user must click the link.
+                return RedirectResponse("/login?notice=confirm_email", status_code=303)
+            return start_user_session(user, "/parcels")
+    return render_auth_form(
+        request, "signup.html", {"error": problem, "email": email}, status
+    )
+
+
+@app.post("/logout")
+def logout(request: Request, csrf_token: str = Form(...)) -> RedirectResponse:
+    session = require_user(request)
+    verify_csrf(request, session, csrf_token)
+    response = RedirectResponse("/login?notice=signed_out", status_code=303)
+    response.delete_cookie(accounts.USER_COOKIE)
+    return response
+
+
+@app.get("/parcels", response_class=HTMLResponse)
+def my_parcels(
+    request: Request, db: Client = Depends(get_supabase_client)
+) -> HTMLResponse:
+    """Only the signed-in user's own parcels: the owner_id filter is the rule."""
+    user = require_user(request)
+    result = (
+        db.table("parcels")
+        .select("tracking_id,status,eta,destination,courier,order_id,awb_number,source,updated_at")
+        .eq("owner_id", user["uid"])
+        .order("updated_at", desc=True)
+        .limit(100)
+        .execute()
+    )
+    return templates.TemplateResponse(
+        request, "my_parcels.html", {"user": user, "parcels": result.data or []}
+    )
+
+
+@app.get("/account", response_class=HTMLResponse)
+def my_account(
+    request: Request, db: Client = Depends(get_supabase_client)
+) -> HTMLResponse:
+    """The user's forwarding address and their own email import log."""
+    user = require_user(request)
+    profile = accounts.get_or_create_profile(db, user["uid"], user["email"])
+    base = plus_base_address()
+    forwarding_address = (
+        f"{base[0]}+{profile['forward_tag']}@{base[1]}" if profile and base else None
+    )
+    try:
+        imports = (
+            db.table("email_imports")
+            .select("id,received_at,source,result,reason,sender_domain,tracking_ids")
+            .eq("owner_id", user["uid"])
+            .order("received_at", desc=True)
+            .limit(25)
+            .execute()
+            .data
+            or []
+        )
+    except Exception:
+        logger.exception("Could not read the user's email import log.")
+        imports = []
+    return templates.TemplateResponse(
+        request,
+        "account.html",
+        {"user": user, "forwarding_address": forwarding_address, "imports": imports},
+    )
 
 
 @app.get("/admin/login", response_class=HTMLResponse)
@@ -1182,6 +1535,28 @@ def consume_email_import_limit(db: Client) -> None:
         )
 
 
+def consume_user_import_limit(db: Client, user_id: str) -> None:
+    """One user cannot use up the whole shared import limit (and Gemini)."""
+    window_start = datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    subject = hashlib.sha256(f"email-import-user:{user_id}".encode("utf-8")).hexdigest()
+    result = db.rpc(
+        "consume_rate_limit",
+        {
+            "p_api_key_id": None,
+            "p_client_ip_hash": subject,
+            "p_window_start": window_start.isoformat(),
+            "p_limit": USER_EMAIL_IMPORTS_PER_MINUTE,
+        },
+    ).execute()
+    if not result.data or not result.data[0]["allowed"]:
+        logger.warning("Email import rejected: user rate_limit_exceeded.")
+        raise api_error(
+            429,
+            "rate_limit_exceeded",
+            "Too many emails this minute. Try again next minute.",
+        )
+
+
 @app.post("/admin/email-imports")
 def admin_import_email_text(
     request: Request,
@@ -1348,7 +1723,11 @@ def ask_parcel_assistant(
     db: Client = Depends(get_supabase_client),
     gemini_client: genai.Client = Depends(get_gemini_client),
 ) -> dict:
-    data, _, _ = answer_chat(payload, db, gemini_client, principal.owner_id)
+    data, _, _ = answer_chat(
+        payload,
+        gemini_client,
+        lambda ids: load_parcel(db, ids, principal.owner_id),
+    )
     return {"success": True, "data": data}
 
 
@@ -1399,7 +1778,8 @@ def receive_inbound_email(
 ) -> dict:
     """CloudMailin (JSON Normalized format) posts each forwarded email here.
 
-    Checks run in order: secret, size, rate limit, payload, sender, duplicate.
+    Checks run in order: secret, size, rate limit, payload, recipient and
+    sender, user rate limit, duplicate.
     CloudMailin turns 4xx into a permanent rejection and 5xx into "retry
     later", so only a temporary Gemini problem returns 5xx.
     """
@@ -1413,12 +1793,38 @@ def receive_inbound_email(
         ) from None
 
     domain = sender_domain(email)
-    rejection = sender_rejection(email)
+    # Who is this email for? An address with a +tag belongs to one user, who
+    # must be the sender. Without a tag, the old rule applies: the sender must
+    # be in ALLOWED_EMAIL_SENDERS and the parcels go to the admin owner.
+    owner_id = admin_owner_id()
+    log_owner = None
+    base = plus_base_address()
+    tag = recipient_tag(email, base) if base else None
+    if tag:
+        profile = accounts.find_profile_by_tag(db, tag)
+        if profile is None:
+            rejection = "unknown_recipient"
+        else:
+            owner_id = log_owner = str(profile["user_id"])
+            rejection = user_sender_rejection(email, profile["email"])
+    else:
+        rejection = sender_rejection(email)
     if rejection:
         # Only the reason and the sender's domain are logged, never content.
         logger.warning("Inbound email rejected: %s (sender domain %s).", rejection, domain)
-        record_import(db, source="email", result="rejected", reason=rejection, domain=domain)
-        raise api_error(403, rejection, "This sender may not import parcels.")
+        record_import(
+            db, source="email", result="rejected", reason=rejection,
+            domain=domain, owner_id=log_owner,
+        )
+        raise api_error(
+            403,
+            rejection,
+            "This forwarding address is not valid."
+            if rejection == "unknown_recipient"
+            else "This sender may not import parcels.",
+        )
+    if log_owner:
+        consume_user_import_limit(db, log_owner)
 
     message_hash = message_id_hash(email)
     if message_hash and already_imported(db, message_hash):
@@ -1433,11 +1839,14 @@ def receive_inbound_email(
             db=db,
             gemini_client=gemini_client,
             model=get_gemini_model(),
-            owner_id=admin_owner_id(),
+            owner_id=owner_id,
         )
     except EmailImportError as exc:
         # No message hash is stored, so the retried email is processed again.
-        record_import(db, source="email", result="failed", reason=exc.reason, domain=domain)
+        record_import(
+            db, source="email", result="failed", reason=exc.reason,
+            domain=domain, owner_id=log_owner,
+        )
         raise api_error(
             503, exc.reason, "The email could not be processed now. Try again later."
         ) from None
@@ -1450,6 +1859,7 @@ def receive_inbound_email(
         message_hash=message_hash,
         domain=domain,
         tracking_ids=outcome.tracking_ids,
+        owner_id=log_owner,
     )
     return {"success": True, "data": outcome.as_dict()}
 

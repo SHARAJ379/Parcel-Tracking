@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}My account{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><h1>My account</h1><p>Signed in as {{ user.email }}.</p></div>
+</section>
+
+<section class="admin-section">
+  <h2>Your forwarding address</h2>
+  {% if forwarding_address %}
+  <p class="muted">Forward an order or shipping email to this address and the parcel is added to <a href="/parcels">My parcels</a>. This address is yours alone.</p>
+  <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>{{ forwarding_address }}</code></pre></div>
+  <ul class="account-rules">
+    <li>Forward from <strong>{{ user.email }}</strong>. Mail from any other address is refused.</li>
+    <li>The sending mail server must pass the SPF check, which Gmail and most providers do.</li>
+    <li>Phone numbers, email addresses and card endings are removed before the text is read, and the email itself is not stored.</li>
+  </ul>
+  {% else %}
+  <p class="empty-state">Email forwarding is not available right now. Please try again later.</p>
+  {% endif %}
+</section>
+
+<section class="admin-section">
+  <h2>My email imports</h2>
+  {% if imports %}
+  <div class="table-scroll" role="region" aria-label="My email imports" tabindex="0">
+    <table><thead><tr><th scope="col">Received</th><th scope="col">Result</th><th scope="col">Reason</th><th scope="col">Parcels</th></tr></thead>
+    <tbody>{% for item in imports %}<tr>
+      <td>{{ item.received_at|ist_datetime }}{% if item.sender_domain %}<br><span class="muted">{{ item.sender_domain }}</span>{% endif %}</td>
+      <td><span class="status-badge {% if item.result in ['imported', 'updated', 'unchanged'] %}status-delivered{% else %}status-failed{% endif %}">{{ item.result|replace('_', ' ')|capitalize }}</span></td>
+      <td class="wrap-cell"><code>{{ item.reason }}</code></td>
+      <td class="wrap-cell">{% for tid in item.tracking_ids %}<a class="tracking-code" href="/?tracking_id={{ tid|urlencode }}">{{ tid }}</a>{% if not loop.last %}, {% endif %}{% else %}<span class="muted">None</span>{% endfor %}</td>
+    </tr>{% endfor %}</tbody></table>
+  </div>
+  {% else %}<p class="empty-state">No emails have been received yet.</p>{% endif %}
+</section>
+{% endblock %}

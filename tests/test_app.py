@@ -142,6 +142,16 @@ class FakeTable:
             tracking_ids = self.filters.get("tracking_id") or []
             owner_id = self.filters.get("owner_id")
             self.database.last_parcel_filters = dict(self.filters)
+            lookup_keys = {"tracking_id", "awb_number", "order_id"}
+            if owner_id and not lookup_keys & self.filters.keys():
+                # A plain list of one owner's parcels (the "My parcels" page).
+                return SimpleNamespace(
+                    data=[
+                        parcel
+                        for parcel in (self.database.parcel, self.database.other_owner_parcel)
+                        if parcel["owner_id"] == owner_id
+                    ]
+                )
             for parcel in (self.database.parcel, self.database.other_owner_parcel):
                 if parcel["tracking_id"] in tracking_ids and owner_id in (
                     None,
@@ -292,7 +302,9 @@ class FakeWebhookHttpClient:
 
 
 @pytest.fixture
-def api_client():
+def api_client(monkeypatch):
+    # Demo parcels are the admin owner's DEMO-PARCEL-* rows.
+    monkeypatch.setenv("SAMPLE_OWNER_ID", OWNER_ID)
     database = FakeDatabase()
     app.dependency_overrides[get_supabase_client] = lambda: database
     app.dependency_overrides[get_gemini_client] = lambda: database.gemini

@@ -86,6 +86,8 @@ document.addEventListener("submit", (event) => {
     event.preventDefault();
     return;
   }
+  // Signing out also forgets this device's recent tracking IDs.
+  if (form.matches("[data-clear-recent]")) writeRecent([]);
   if (!form.matches("[data-loading-form]")) return;
   const submitter = event.submitter;
   if (!(submitter instanceof HTMLButtonElement)) return;

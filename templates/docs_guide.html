@@ -21,6 +21,7 @@
   <div class="docs-content">
     <section class="docs-section" id="authentication">
       <h2>Authentication</h2>
+      <p>This API is for other applications. People use the website with an account instead: signed-in users see only their own parcels, and a parcel that is not theirs shows status only. API keys are unaffected and stay scoped to their own owner.</p>
       <p>Send the API key in the <code>x-api-key</code> header. Read keys can retrieve parcels and use the assistant. Write keys can create parcels, update status, and manage webhooks. Never put a key in browser code or a public repository.</p>
       <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>curl -H "x-api-key: YOUR_API_KEY" \
   https://your-app.example/api/v1/parcels/DEMO-PARCEL-001</code></pre></div>
@@ -81,9 +82,9 @@ curl -X DELETE https://your-app.example/api/v1/webhooks/WEBHOOK_UUID \
     </section>
     <section class="docs-section" id="inbound-email">
       <h2>Inbound email <span class="method-label">POST · 200</span></h2>
-      <p>CloudMailin posts forwarded parcel emails here in its JSON (Normalized) format. This route uses <code>Authorization: Bearer &lt;INBOUND_EMAIL_SECRET&gt;</code> instead of an API key, and only senders in <code>ALLOWED_EMAIL_SENDERS</code> are accepted. Gemini extracts the shipments; only values written in the email are stored.</p>
+      <p>CloudMailin posts forwarded parcel emails here in its JSON (Normalized) format. This route uses <code>Authorization: Bearer &lt;INBOUND_EMAIL_SECRET&gt;</code> instead of an API key, and the address decides the owner: a personal address (<code>base+tag@…</code>, shown on My account) accepts only mail sent from that user's registered email with SPF passing, and creates parcels owned by that user; an address without a tag accepts only senders in <code>ALLOWED_EMAIL_SENDERS</code>. Gemini extracts the shipments; only values written in the email are stored.</p>
       <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>curl -X POST https://your-app.example/api/v1/inbound-email   -H "Authorization: Bearer YOUR_INBOUND_SECRET"   -H "Content-Type: application/json"   -d '{"envelope":{"from":"you@example.com","spf":{"result":"pass"}},"headers":{"message_id":"&lt;test-1@example.com&gt;"},"plain":"Waybill No. 81234567890 is out for delivery to MYSURU. Blue Dart"}'</code></pre></div>
-      <p>200 returns <code>result</code>: <code>imported</code>, <code>updated</code>, <code>unchanged</code>, <code>no_shipment</code>, <code>failed</code> or <code>duplicate</code>. 401 wrong secret, 403 sender not allowed or SPF failed, 413 over 1 MB, 429 rate limited, 503 Gemini unavailable (CloudMailin retries).</p>
+      <p>200 returns <code>result</code>: <code>imported</code>, <code>updated</code>, <code>unchanged</code>, <code>no_shipment</code>, <code>failed</code> or <code>duplicate</code>. 401 wrong secret, 403 <code>sender_not_allowed</code>, <code>spf_not_passed</code> or <code>unknown_recipient</code>, 413 over 1 MB, 429 rate limited, 503 Gemini unavailable (CloudMailin retries).</p>
     </section>
     <section class="docs-section" id="responses">
       <h2>Responses and errors</h2>

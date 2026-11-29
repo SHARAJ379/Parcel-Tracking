@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}My parcels{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><h1>My parcels</h1><p>Signed in as {{ user.email }}. Only you can see these.</p></div>
+</section>
+
+{% if parcels %}
+<div class="table-scroll" role="region" aria-label="My parcels" tabindex="0">
+  <table>
+    <thead><tr><th scope="col">Tracking ID</th><th scope="col">References</th><th scope="col">Destination</th><th scope="col">Status</th><th scope="col">ETA</th><th scope="col">Last update</th></tr></thead>
+    <tbody>
+      {% for parcel in parcels %}
+      <tr>
+        <td><a class="tracking-code" href="/?tracking_id={{ parcel.tracking_id|urlencode }}">{{ parcel.tracking_id }}</a>{% if parcel.source == "email" %}<br><span class="muted">From email</span>{% endif %}</td>
+        <td class="wrap-cell">
+          {% if parcel.courier %}{{ parcel.courier }}<br>{% endif %}
+          {% if parcel.order_id %}<span class="muted">Order</span> <code>{{ parcel.order_id }}</code><br>{% endif %}
+          {% if parcel.awb_number and parcel.awb_number != parcel.tracking_id %}<span class="muted">AWB</span> <code>{{ parcel.awb_number }}</code>{% endif %}
+          {% if not (parcel.courier or parcel.order_id or (parcel.awb_number and parcel.awb_number != parcel.tracking_id)) %}<span class="muted">None</span>{% endif %}
+        </td>
+        <td>{{ parcel.destination or "Not provided" }}</td>
+        <td><span class="status-badge status-{{ parcel.status|replace('_', '-') }}">{{ parcel.status|replace('_', ' ')|capitalize }}</span></td>
+        <td>{{ parcel.eta|ist_eta }}</td>
+        <td>{{ parcel.updated_at|ist_datetime }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<section class="parcel-card parcel-empty">
+  <p class="eyebrow">No parcels yet</p>
+  <p>Forward an order or shipping email to your personal address on <a href="/account">My account</a> and the parcel appears here. You can also try the sample parcels on the <a href="/">assistant page</a>.</p>
+</section>
+{% endif %}
+{% endblock %}
