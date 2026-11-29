@@ -36,7 +36,7 @@ The code is in [`email_import.py`](../email_import.py). The routes are
    | `ALLOWED_EMAIL_SENDERS` | Comma-separated addresses that may forward emails, e.g. your Gmail address |
    | `INBOUND_REQUIRE_SPF` | `true` (default) also requires CloudMailin's SPF result to be `pass` |
    | `INBOUND_EMAIL_RATE_LIMIT` | Imports per minute, 1 to 1,000. Default 10. Shared with the admin box |
-| `CLOUDMAILIN_ADDRESS` | Your CloudMailin address without a `+tag`. Turns on personal addresses (below) |
+| `CLOUDMAILIN_ADDRESS` | **Required on Vercel for personal addresses (below).** Your CloudMailin address without a `+tag` or quotes. Leave it out and every email is handled as untagged (admin owner) |
 
 4. Sign up for the CloudMailin free plan (10,000 emails a month, 512 KB per
    message, no card needed). Create an address and set:

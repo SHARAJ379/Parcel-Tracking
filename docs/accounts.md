@@ -106,7 +106,30 @@ admin owner and are not shown in anyone's My parcels.
 ## Setup
 
 1. Run `supabase/migrations/20261129100000_user_accounts.sql` in the Supabase
-   SQL Editor (see [database.md](./database.md)).
+   SQL Editor of the **same project the app uses** (see
+   [database.md](./database.md)).
 2. In Supabase, Authentication, turn "Confirm email" off for the demo.
-3. Add `CLOUDMAILIN_ADDRESS` (your CloudMailin address without a `+tag`) to
-   `.env.local` and the Vercel project settings, then redeploy.
+3. **`CLOUDMAILIN_ADDRESS` is required.** Add it to `.env.local` and to the
+   Vercel project (Settings, Environment Variables, **Production**) as your
+   CloudMailin address, for example `yourname@cloudmailin.net`. A `+tag`,
+   quotes, or the part before the `@` alone are tolerated, but write it plainly.
+4. **Redeploy.** Vercel applies a variable only to deployments created after
+   it was saved.
+5. Sign in on the **live** site and open Account. That creates your profile and
+   shows your address. Use that address, not one from a local copy: a local
+   server may point at a different database, where the tag does not exist.
+6. Forward a shipping email to it from your registered email address.
+
+## If an email does not appear in My parcels
+
+The Vercel runtime logs (they hold reasons and counts, never email content)
+tell you which step failed:
+
+| Log line or response | Meaning | Fix |
+|---|---|---|
+| `CLOUDMAILIN_ADDRESS is missing or empty (variable present: False)` and `addressed to a shared address` | The variable is not in the running deployment. The email was imported under the **admin owner**, so it is not in anyone's My parcels | Add the variable to Production, redeploy |
+| 503 `profiles_unavailable`, or the Account page says forwarding is "not available right now" | The `profiles` table is missing in the database the app uses | Run the migration in the right project |
+| 403 `unknown_recipient` | The tag is not in this database's `profiles` | Use the address shown on the live Account page |
+| 403 `sender_not_allowed` | The email was not sent from your registered email address | Send from that address, by hand (not an auto-forward rule) |
+| 403 `spf_not_passed` | The sending server did not pass SPF | Send from a provider that does, such as Gmail |
+| Result `skipped`, reason `tracking_number_in_use` | The tracking number already belongs to another parcel | Use a different tracking number |

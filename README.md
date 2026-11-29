@@ -114,10 +114,15 @@ Open http://127.0.0.1:8000 for the app, `/health` for a health check and
 | `ALLOWED_EMAIL_SENDERS` | Comma-separated addresses allowed to forward parcel emails |
 | `INBOUND_REQUIRE_SPF` | `true` (default) requires an SPF pass for forwarded emails |
 | `INBOUND_EMAIL_RATE_LIMIT` | Email imports per minute, 1 to 1,000. Default 10 |
-| `CLOUDMAILIN_ADDRESS` | Your CloudMailin address without a `+tag`. Turns on per-user forwarding addresses |
+| `CLOUDMAILIN_ADDRESS` | **Required on Vercel for personal forwarding.** Your CloudMailin address, for example `yourname@cloudmailin.net`, without a `+tag` and without quotes. Without it every email is treated as untagged and imported under the admin owner |
 
-On Vercel, add the same variables in the project settings. Redeploy after you
-change one, because new values only apply to new deployments.
+On Vercel, add the same variables in the project settings (Production). Redeploy
+after you change one, because new values only apply to new deployments. For
+user accounts and personal forwarding addresses the required ones are
+`SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SESSION_SECRET`, `COOKIE_SECURE`,
+`INBOUND_EMAIL_SECRET` and **`CLOUDMAILIN_ADDRESS`**; the database must also have
+the `supabase/migrations/20261129100000_user_accounts.sql` migration applied.
+See [docs/accounts.md](./docs/accounts.md) for setup and troubleshooting.
 
 ## Run the tests
 
