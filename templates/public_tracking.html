@@ -28,6 +28,14 @@
       <form class="chat-form" data-assistant-form data-tracking-id="{{ parcel.tracking_id if parcel else '' }}">
         <label class="sr-only" for="assistant-question">Message the parcel assistant</label>
         <textarea id="assistant-question" name="question" rows="1" maxlength="1000" placeholder="Ask about your parcel" required></textarea>
+        <select class="voice-lang" data-voice-lang aria-label="Voice input language" hidden>
+          <option value="en-IN">EN</option>
+          <option value="hi-IN" lang="hi">हि</option>
+          <option value="kn-IN" lang="kn">ಕ</option>
+        </select>
+        <button class="mic-button" type="button" data-voice-button aria-pressed="false" aria-label="Start voice input" title="Start voice input" hidden>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
         <button class="send-button" type="submit">
           <span class="button-label"><span class="sr-only">Send</span><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M5 12h13M13 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
           <span class="button-loading" hidden><span class="sr-only">Sending</span></span>

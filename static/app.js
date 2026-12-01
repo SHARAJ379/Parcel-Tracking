@@ -325,3 +325,66 @@ document.querySelectorAll("[data-assistant-form]").forEach((form) => {
     }
   });
 });
+
+/* ---------- Voice input (browser Web Speech API) ----------
+   Speech is turned into text by the browser; this script only puts the
+   text in the message box. The user still presses Send. Browsers without
+   the API (e.g. Firefox) never see the mic button. */
+(function setUpVoiceInput() {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const micButton = document.querySelector("[data-voice-button]");
+  const langSelect = document.querySelector("[data-voice-lang]");
+  const input = document.getElementById("assistant-question");
+  const status = document.querySelector("[data-assistant-status]");
+  if (!SpeechRecognition || !micButton || !langSelect || !input) return;
+
+  micButton.hidden = false;
+  langSelect.hidden = false;
+  let recognition = null;
+
+  function setListening(listening) {
+    micButton.classList.toggle("is-listening", listening);
+    micButton.setAttribute("aria-pressed", String(listening));
+    const label = listening ? "Stop voice input" : "Start voice input";
+    micButton.setAttribute("aria-label", label);
+    micButton.title = label;
+    if (status) status.textContent = listening ? "Listening… speak now, then press Send." : status.textContent;
+  }
+
+  micButton.addEventListener("click", () => {
+    if (recognition) { recognition.stop(); return; }
+    recognition = new SpeechRecognition();
+    recognition.lang = langSelect.value;
+    recognition.interimResults = true;
+    recognition.maxAlternatives = 1;
+    const startText = input.value.trim();
+
+    recognition.onresult = (event) => {
+      let spoken = "";
+      for (let i = 0; i < event.results.length; i += 1) spoken += event.results[i][0].transcript;
+      input.value = startText ? `${startText} ${spoken.trim()}` : spoken.trim();
+      input.dispatchEvent(new Event("input")); // resize the box
+    };
+    recognition.onerror = (event) => {
+      if (!status) return;
+      status.textContent = event.error === "not-allowed" || event.error === "service-not-allowed"
+        ? "Microphone access was blocked. Allow it in your browser to use voice input."
+        : event.error === "no-speech" ? "No speech heard. Try again."
+        : "Voice input stopped. Please try again or type your message.";
+    };
+    recognition.onend = () => {
+      recognition = null;
+      setListening(false);
+      if (status && status.textContent.startsWith("Listening")) status.textContent = "";
+      input.focus({ preventScroll: true });
+    };
+
+    try {
+      recognition.start();
+      setListening(true);
+    } catch {
+      recognition = null;
+      if (status) status.textContent = "Voice input could not start. Please type your message.";
+    }
+  });
+})();

@@ -299,6 +299,10 @@ button.chip:hover { border-color: var(--accent); color: var(--text); background:
 .chat-form textarea:focus-visible { box-shadow: none; }
 .send-button { width: 40px; min-height: 40px; flex: 0 0 40px; padding: 0; }
 .send-button .button-loading:not([hidden])::before { margin: 0; }
+.voice-lang { width: auto; min-height: 40px; padding: 0 6px; border: 0; background: transparent; color: var(--text-secondary); font-size: 13px; }
+.mic-button { width: 40px; min-height: 40px; flex: 0 0 40px; padding: 0; border: 1px solid var(--border); color: var(--text-secondary); background: var(--surface); }
+.mic-button:hover { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
+.mic-button.is-listening { border-color: var(--accent); color: var(--accent-text); background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent-soft); }
 .assistant-status { min-height: 0; margin: 6px 2px 0; color: var(--text-muted); font-size: 12px; }
 .assistant-status:empty { display: none; }
 
