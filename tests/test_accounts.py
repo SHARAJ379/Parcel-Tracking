@@ -152,12 +152,23 @@ def test_sign_up_creates_the_account_and_signs_in(ctx) -> None:
 def test_sign_up_checks_email_and_password_before_calling_supabase(ctx) -> None:
     short = post_form(ctx, "/signup", email="new@example.com", password="short")
     bad_email = post_form(ctx, "/signup", email="not-an-email", password="long-enough-1")
-    taken = post_form(ctx, "/signup", email=ALICE.email, password="long-enough-1")
 
     assert short.status_code == 400 and "8 to 72 characters" in short.text
     assert bad_email.status_code == 400 and "valid email" in bad_email.text
-    assert taken.status_code == 409 and "already exists" in taken.text
-    assert ctx.created == [ALICE.email]  # only the valid request reached Supabase
+    assert ctx.created == []  # invalid input never reaches Supabase
+
+
+def test_sign_up_does_not_reveal_that_an_email_is_registered(ctx, monkeypatch) -> None:
+    taken = post_form(ctx, "/signup", email=ALICE.email, password="long-enough-1")
+    monkeypatch.setattr(accounts, "create_account", lambda email, password: (ALICE, False))
+    waiting = post_form(ctx, "/signup", email="new@example.com", password="long-enough-1")
+
+    # A registered email and a new one waiting for confirmation look the same.
+    assert taken.status_code == waiting.status_code == 303
+    assert taken.headers["location"] == waiting.headers["location"] == "/login?notice=check_email"
+    assert accounts.USER_COOKIE not in ctx.client.cookies
+    page = ctx.client.get("/login?notice=check_email").text
+    assert "already exists" not in page and "If you already have an account" in page
 
 
 def test_sign_up_without_a_session_asks_for_email_confirmation(ctx, monkeypatch) -> None:
@@ -167,9 +178,9 @@ def test_sign_up_without_a_session_asks_for_email_confirmation(ctx, monkeypatch)
 
     response = post_form(ctx, "/signup", email="new@example.com", password="long-enough-1")
 
-    assert response.headers["location"] == "/login?notice=confirm_email"
+    assert response.headers["location"] == "/login?notice=check_email"
     assert accounts.USER_COOKIE not in ctx.client.cookies
-    assert "confirmation link" in ctx.client.get("/login?notice=confirm_email").text
+    assert "confirmation link" in ctx.client.get("/login?notice=check_email").text
 
 
 def test_sign_out_needs_the_csrf_token_and_clears_the_cookie(ctx) -> None:

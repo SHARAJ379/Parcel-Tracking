@@ -30,7 +30,8 @@ or shipping email; the app does not call courier APIs.
   status, ask the assistant. Keys have `read` or `write` scope, are stored only
   as SHA-256 hashes, and are rate limited per key and per client IP.
 - **Webhooks.** Register an HTTPS endpoint and receive status updates signed
-  with HMAC-SHA256, with up to three delivery attempts logged.
+  with HMAC-SHA256 over `<X-Timestamp>.<body>` (replay protection), with up
+  to three delivery attempts logged.
 - **Parcels from forwarded emails.** Forward an Amazon, Flipkart or Blue Dart
   email to a CloudMailin address. Gemini extracts courier, order ID, AWB,
   items, status, ETA and city as JSON; Python keeps only values written in

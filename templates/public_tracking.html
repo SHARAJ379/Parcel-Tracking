@@ -19,11 +19,12 @@
 
     <div class="chat-compose">
       <div class="suggestion-list" aria-label="Suggested questions">
-        <button class="chip" type="button" data-question="Where is DEMO-PARCEL-001?">Where is DEMO-PARCEL-001?</button>
+        {# {id} is replaced by the parcel on screen (static/app.js); the demo ID is the fallback. #}
+        <button class="chip" type="button" data-question="Where is {id}?" data-default-id="DEMO-PARCEL-001" data-chip-label>Where is {{ parcel.tracking_id if parcel else 'DEMO-PARCEL-001' }}?</button>
         <button class="chip" type="button" data-question="When will it arrive?">When will it arrive?</button>
         <button class="chip" type="button" data-question="What was the latest update?">Latest update</button>
-        <button class="chip" type="button" data-question="मेरा पार्सल DEMO-PARCEL-002 अभी कहाँ है?" lang="hi">हिन्दी में पूछें</button>
-        <button class="chip" type="button" data-question="ನನ್ನ ಪಾರ್ಸೆಲ್ DEMO-PARCEL-003 ಯಾವಾಗ ತಲುಪಿತು?" lang="kn">ಕನ್ನಡದಲ್ಲಿ ಕೇಳಿ</button>
+        <button class="chip" type="button" data-question="मेरा पार्सल {id} अभी कहाँ है?" data-default-id="DEMO-PARCEL-002" lang="hi">हिन्दी में पूछें</button>
+        <button class="chip" type="button" data-question="ನನ್ನ ಪಾರ್ಸೆಲ್ {id} ಯಾವಾಗ ತಲುಪಿತು?" data-default-id="DEMO-PARCEL-003" lang="kn">ಕನ್ನಡದಲ್ಲಿ ಕೇಳಿ</button>
       </div>
       <form class="chat-form" data-assistant-form data-tracking-id="{{ parcel.tracking_id if parcel else '' }}">
         <label class="sr-only" for="assistant-question">Message the parcel assistant</label>

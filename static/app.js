@@ -268,10 +268,23 @@ document.querySelectorAll("[data-assistant-form]").forEach((form) => {
     }
   });
 
-  document.querySelectorAll("[data-question]").forEach((chip) => {
+  // Suggestion chips ask about the parcel on screen. "{id}" in a chip is
+  // replaced by it; with no parcel shown, the chip's own demo ID is used.
+  const chips = document.querySelectorAll("[data-question]");
+  function chipQuestion(chip) {
+    const id = form.dataset.trackingId || chip.dataset.defaultId || "";
+    return chip.dataset.question.replace("{id}", id);
+  }
+  function refreshChips() {
+    chips.forEach((chip) => {
+      if (chip.hasAttribute("data-chip-label")) chip.textContent = chipQuestion(chip);
+    });
+  }
+  refreshChips();
+  chips.forEach((chip) => {
     chip.addEventListener("click", () => {
       if (button.disabled) return;
-      input.value = chip.dataset.question;
+      input.value = chipQuestion(chip);
       form.requestSubmit();
     });
   });
@@ -309,6 +322,7 @@ document.querySelectorAll("[data-assistant-form]").forEach((form) => {
       // HTML is rendered and escaped by the server's template.
       if (data.tracking_id && data.tracking_id !== form.dataset.trackingId) {
         form.dataset.trackingId = data.tracking_id;
+        refreshChips();
         if (panel && data.panel_html) panel.innerHTML = data.panel_html;
         const searchInput = document.getElementById("tracking_id");
         if (searchInput) searchInput.value = data.tracking_id;

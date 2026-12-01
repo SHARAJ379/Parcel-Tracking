@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -767,13 +768,15 @@ def test_status_update_delivers_signed_event_and_logs_success(
     )
 
     request = fake_webhook_http.instances[0].requests[0]
+    timestamp = request["headers"]["X-Timestamp"]
     expected_signature = "sha256=" + hmac.new(
         secret.encode("utf-8"),
-        request["content"],
+        timestamp.encode("ascii") + b"." + request["content"],
         hashlib.sha256,
     ).hexdigest()
     assert response.status_code == 200
     assert response.json()["data"]["status"] == "delayed"
+    assert abs(int(timestamp) - time.time()) < 60
     assert request["headers"]["X-Signature"] == expected_signature
     assert request["headers"]["X-Event-Type"] == webhook_service.WEBHOOK_EVENT_TYPE
     assert fake_webhook_http.instances[0].follow_redirects is False
@@ -783,6 +786,25 @@ def test_status_update_delivers_signed_event_and_logs_success(
     assert database.delivery_logs[0]["attempt_number"] == 1
     assert database.delivery_logs[0]["response_status"] == 204
     assert database.delivery_logs[0]["error"] is None
+
+
+def test_webhook_signature_covers_the_timestamp_so_replays_fail() -> None:
+    body = b'{"event":"parcel.status_updated"}'
+    headers = webhook_service.signed_headers("webhook-test-secret", body, timestamp=1700000000)
+
+    def signature_for(timestamp: str, signed_body: bytes) -> str:
+        return "sha256=" + hmac.new(
+            b"webhook-test-secret", timestamp.encode("ascii") + b"." + signed_body, hashlib.sha256
+        ).hexdigest()
+
+    assert headers["X-Timestamp"] == "1700000000"
+    assert headers["X-Signature"] == signature_for("1700000000", body)
+    # An attacker who changes the timestamp or the body gets a different signature.
+    assert headers["X-Signature"] != signature_for("1700009999", body)
+    assert headers["X-Signature"] != signature_for("1700000000", body + b" ")
+    # The old body-only scheme no longer matches.
+    old_style = "sha256=" + hmac.new(b"webhook-test-secret", body, hashlib.sha256).hexdigest()
+    assert headers["X-Signature"] != old_style
 
 
 def test_failed_webhook_retries_three_times_without_failing_status_update(
@@ -906,6 +928,33 @@ def test_public_tracking_page_looks_up_parcel(api_client) -> None:
     assert response.status_code == 200
     assert "DEMO-PARCEL-001" in response.text
     assert "In transit" in response.text
+
+
+def test_suggestion_chips_use_the_parcel_on_screen(api_client) -> None:
+    client, _ = api_client
+    on_screen = client.get("/?tracking_id=DEMO-PARCEL-001").text
+    nothing = client.get("/").text
+
+    # The chip text is a template; the script fills in the parcel on screen.
+    assert 'data-question="Where is {id}?"' in on_screen
+    assert 'data-question="Where is {id}?"' in nothing
+    # With no parcel shown, the label falls back to the demo ID.
+    assert ">Where is DEMO-PARCEL-001?</button>" in nothing
+    # No chip has a fixed demo ID baked into its question.
+    assert 'data-question="Where is DEMO-PARCEL' not in nothing
+
+
+def test_robots_txt_hides_private_paths_only(api_client) -> None:
+    client, _ = api_client
+    response = client.get("/robots.txt")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    for path in ("/admin", "/api/", "/ui/", "/parcels", "/account"):
+        assert f"Disallow: {path}\n" in response.text
+    # Public pages (including /docs-guide) must stay crawlable.
+    assert "Disallow: /docs" not in response.text
+    assert "Allow: /" in response.text
 
 
 def test_privacy_page_is_public_and_linked_from_footer(api_client) -> None:

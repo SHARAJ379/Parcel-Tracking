@@ -107,6 +107,36 @@ HTTPX with redirects disabled and a two-second timeout, and logs each attempt
 failure does not fail the parcel status response.
 
 The registration response includes a randomly generated signing secret once.
-Store it privately; list responses never include it. Requests use the exact
-UTF-8 JSON body sent over the wire and the header
-`X-Signature: sha256=<lowercase-hex-HMAC-SHA256>`.
+Store it privately; list responses never include it.
+
+### Verifying a delivery
+
+Each delivery attempt carries two headers:
+
+- `X-Timestamp`: Unix time in seconds when the attempt was signed.
+- `X-Signature: sha256=<lowercase hex>`: HMAC-SHA256, keyed with the webhook
+  secret, over the text `<X-Timestamp>.<raw body>`, using the exact UTF-8
+  bytes received. Do not parse and re-serialise the body first.
+
+A receiver should recompute the signature, compare it in constant time, and
+reject a timestamp more than five minutes from its own clock. Because the
+timestamp is inside the signature, a captured request cannot be replayed
+later with a new timestamp. Each retry is signed again with a fresh timestamp.
+
+```python
+import hashlib, hmac, time
+
+def verify(secret: str, timestamp: str, body: bytes, signature: str) -> bool:
+    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) > 300:
+        return False
+    expected = "sha256=" + hmac.new(
+        secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
+```
+
+**Compatibility.** Before December 2026, `X-Signature` covered the body
+alone and there was no `X-Timestamp`. A receiver that still checks the
+body-only signature will now reject every delivery. Update it to sign
+`<X-Timestamp>.<body>` as shown above. The header names, the `sha256=`
+prefix, the secret and the JSON body are unchanged.

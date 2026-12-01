@@ -4,6 +4,7 @@ import ipaddress
 import json
 import logging
 import socket
+import time
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 
@@ -133,6 +134,25 @@ def _log_attempt(
         logger.exception("Could not persist webhook delivery attempt.")
 
 
+def signed_headers(secret: str, body: bytes, timestamp: int | None = None) -> dict:
+    """Headers for one delivery attempt.
+
+    The signature covers "<timestamp>.<body>". A receiver checks the
+    signature and rejects timestamps older than a few minutes, so a copied
+    request cannot be replayed later: changing X-Timestamp breaks the
+    signature.
+    """
+    timestamp_text = str(int(time.time()) if timestamp is None else timestamp)
+    signed_text = timestamp_text.encode("ascii") + b"." + body
+    signature = hmac.new(secret.encode("utf-8"), signed_text, hashlib.sha256).hexdigest()
+    return {
+        "Content-Type": "application/json",
+        "X-Event-Type": WEBHOOK_EVENT_TYPE,
+        "X-Timestamp": timestamp_text,
+        "X-Signature": f"sha256={signature}",
+    }
+
+
 def _deliver_one(db: Client, webhook: dict, payload: dict) -> None:
     serialized_payload = json.dumps(
         payload,
@@ -141,16 +161,6 @@ def _deliver_one(db: Client, webhook: dict, payload: dict) -> None:
         sort_keys=True,
     )
     body = serialized_payload.encode("utf-8")
-    signature = hmac.new(
-        webhook["secret"].encode("utf-8"),
-        body,
-        hashlib.sha256,
-    ).hexdigest()
-    headers = {
-        "Content-Type": "application/json",
-        "X-Event-Type": WEBHOOK_EVENT_TYPE,
-        "X-Signature": f"sha256={signature}",
-    }
 
     try:
         with httpx.Client(
@@ -165,6 +175,9 @@ def _deliver_one(db: Client, webhook: dict, payload: dict) -> None:
                 stop_retrying = False
                 try:
                     validate_webhook_url(webhook["url"])
+                    # A fresh timestamp each attempt, so a retry is not
+                    # rejected as stale by a receiver's replay window.
+                    headers = signed_headers(webhook["secret"], body)
                     response = client.post(
                         webhook["url"],
                         content=body,

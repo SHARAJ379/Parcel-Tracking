@@ -15,7 +15,7 @@ from uuid import UUID
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 import httpx2
@@ -1190,7 +1190,14 @@ def ask_public_parcel_assistant(
 
 
 LOGIN_NOTICES = {
+    # Kept for old links; new sign-ups use "check_email".
     "confirm_email": "Account created. Open the confirmation link sent to your email, then sign in.",
+    # The same words whether the email was new or already registered, so the
+    # sign-up form does not reveal which emails have accounts.
+    "check_email": (
+        "Thanks. If this email can be registered, a confirmation link is on its way. "
+        "If you already have an account, sign in."
+    ),
     "signed_out": "You have signed out.",
 }
 
@@ -1256,15 +1263,17 @@ def signup(
         try:
             user, signed_in = accounts.create_account(email, password)
         except accounts.AccountError as exc:
+            if exc.code == "email_taken":
+                # Same response as a new sign-up waiting for confirmation.
+                return RedirectResponse("/login?notice=check_email", status_code=303)
             problem, status = {
-                "email_taken": ("An account with this email already exists. Try signing in.", 409),
                 "weak_password": ("That password is too weak. Choose a longer one.", 400),
                 "rate_limited": ("Too many attempts. Try again in a few minutes.", 429),
             }.get(exc.code, ("Sign-up is not available right now. Please try again.", 503))
         else:
             if not signed_in:
                 # "Confirm email" is on in Supabase: the user must click the link.
-                return RedirectResponse("/login?notice=confirm_email", status_code=303)
+                return RedirectResponse("/login?notice=check_email", status_code=303)
             return start_user_session(user, "/parcels")
     return render_auth_form(
         request, "signup.html", {"error": problem, "email": email}, status
@@ -1766,6 +1775,23 @@ def docs_guide(request: Request) -> HTMLResponse:
 @app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
 def privacy_policy(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "privacy.html", {})
+
+
+# Search engines may index the public pages only. robots.txt is advice, not
+# access control: the private pages below still require a session or key.
+ROBOTS_TXT = """User-agent: *
+Disallow: /admin
+Disallow: /api/
+Disallow: /ui/
+Disallow: /parcels
+Disallow: /account
+Allow: /
+"""
+
+
+@app.get("/robots.txt", response_class=PlainTextResponse, include_in_schema=False)
+def robots_txt() -> PlainTextResponse:
+    return PlainTextResponse(ROBOTS_TXT)
 
 
 @app.post("/api/v1/parcels", status_code=201)

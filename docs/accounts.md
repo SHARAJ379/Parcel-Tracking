@@ -30,6 +30,10 @@ browser ──email + password──► /login ──► Supabase Auth checks th
 - **Rate limits** (per minute, in the existing `rate_limits` table): sign-in 10
   per IP and 5 per email, sign-up 5 per IP, forwarded emails 5 per user.
   Supabase also limits its own endpoints.
+- **No account enumeration message.** Signing up with an email that already
+  has an account gives the same redirect and the same neutral "If this email
+  can be registered… If you already have an account, sign in" notice as a new
+  sign-up waiting for confirmation. See the limitation below.
 
 Routes: `GET/POST /signup`, `GET/POST /login`, `POST /logout`, `GET /parcels`
 (My parcels), `GET /account` (forwarding address and import log).
@@ -69,6 +73,11 @@ reviewers. Consequences:
   belong to the account, and a forwarded email is accepted only when it is sent
   from the account's email address **and** the sending server passes SPF.
 - There is no password reset, because it also needs email.
+- The neutral sign-up message hides *why* a sign-up did not sign you in, but
+  with confirmation off a new email is signed in straight away while a
+  registered one is not, so a determined person can still tell them apart.
+  Turning "Confirm email" on closes that gap: both cases then end on the same
+  notice.
 
 For real use, set up custom SMTP in Supabase and turn "Confirm email" on. The
 app already handles that setting: sign-up then shows "check your email" and

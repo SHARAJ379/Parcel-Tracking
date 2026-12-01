@@ -78,7 +78,17 @@ curl https://your-app.example/api/v1/webhooks \
 curl -X DELETE https://your-app.example/api/v1/webhooks/WEBHOOK_UUID \
   -H "x-api-key: YOUR_WRITE_KEY"</code></pre></div>
       <h3>Verify delivery signatures</h3>
-      <p>Compute HMAC-SHA256 over the exact UTF-8 request body using the webhook secret. Compare it with <code>X-Signature: sha256=&lt;lowercase-hex-digest&gt;</code>. Do not parse and re-serialize the body first.</p>
+      <p>Each delivery sends <code>X-Timestamp</code> (Unix seconds) and <code>X-Signature: sha256=&lt;lowercase-hex-digest&gt;</code>. Compute HMAC-SHA256 with the webhook secret over <code>&lt;X-Timestamp&gt;.&lt;raw body&gt;</code>, using the exact UTF-8 bytes received, and compare in constant time. Reject timestamps more than five minutes old so a captured request cannot be replayed. Do not parse and re-serialize the body first.</p>
+      <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>import hashlib, hmac, time
+
+def verify(secret, timestamp, body, signature):
+    if not timestamp.isdigit() or abs(time.time() - int(timestamp)) &gt; 300:
+        return False
+    expected = "sha256=" + hmac.new(
+        secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)</code></pre></div>
+      <p>Receivers written for the earlier body-only signature must switch to this format.</p>
     </section>
     <section class="docs-section" id="inbound-email">
       <h2>Inbound email <span class="method-label">POST · 200</span></h2>

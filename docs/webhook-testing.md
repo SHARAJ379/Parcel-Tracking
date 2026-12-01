@@ -23,13 +23,16 @@ $null = Invoke-RestMethod -Uri "$baseUrl/api/v1/parcels/$trackingId/status" -Met
 ```
 
 3. In webhook.site, open the received request and copy its **raw request body**
-   and `X-Signature` header. Verify them in the same PowerShell window:
+   and the `X-Timestamp` and `X-Signature` headers. The signature covers
+   `<X-Timestamp>.<raw body>` (see [api.md](./api.md#verifying-a-delivery)).
+   Verify them in the same PowerShell window:
 
 ```powershell
 $rawBody = Read-Host 'Paste the exact raw request body'
+$receivedTimestamp = Read-Host 'Paste the X-Timestamp value'
 $receivedSignature = Read-Host 'Paste the X-Signature value'
 $hmac = [System.Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($webhookSecret))
-$digest = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($rawBody))
+$digest = $hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes("$receivedTimestamp.$rawBody"))
 $expectedSignature = 'sha256=' + [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
 $hmac.Dispose()
 if ($expectedSignature -cne $receivedSignature) { throw 'Webhook signature did not match.' }
