@@ -39,6 +39,7 @@ from email_import import (
     plus_base_address,
     recipient_tag,
     record_import,
+    sender_address,
     sender_domain,
     sender_rejection,
     user_sender_rejection,
@@ -823,6 +824,21 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
+def forwarding_box(db: Client, user: dict | None) -> dict | None:
+    """What the "Forward your order emails" box shows for a signed-in user.
+
+    The plain shared address is the same for everyone; the user's email is
+    what tells us whose account the parcels belong to. None hides the box
+    (signed out, or CLOUDMAILIN_ADDRESS not set).
+    """
+    base = plus_base_address()
+    if not user or not base:
+        return None
+    # Also creates the profile for users who signed up before it was automatic.
+    accounts.get_or_create_profile(db, user["uid"], user["email"])
+    return {"address": f"{base[0]}@{base[1]}", "email": user["email"]}
+
+
 @app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def public_tracking(
     request: Request,
@@ -860,6 +876,7 @@ def public_tracking(
             "timeline": timeline,
             "not_found": not_found,
             "lookup_message": lookup_message,
+            "forward": forwarding_box(db, user),
         },
     )
 
@@ -1236,6 +1253,9 @@ def login(
         return render_auth_form(
             request, "login.html", {"error": error, "email": email, "notice": None}, status
         )
+    # The shared forwarding address finds the user by email, so the profile
+    # row must exist even if they never open My account.
+    accounts.get_or_create_profile(db, user.id, user.email)
     return start_user_session(user, "/parcels")
 
 
@@ -1274,6 +1294,7 @@ def signup(
             if not signed_in:
                 # "Confirm email" is on in Supabase: the user must click the link.
                 return RedirectResponse("/login?notice=check_email", status_code=303)
+            accounts.get_or_create_profile(db, user.id, user.email)
             return start_user_session(user, "/parcels")
     return render_auth_form(
         request, "signup.html", {"error": problem, "email": email}, status
@@ -1395,6 +1416,7 @@ def my_parcels(
             "parcels": result.data or [],
             "notice": UPLOAD_NOTICES.get(notice or ""),
             "max_upload_mb": MAX_UPLOAD_BYTES // 1_000_000,
+            "forward": forwarding_box(db, user),
         },
     )
 
@@ -1427,7 +1449,12 @@ def my_account(
     return templates.TemplateResponse(
         request,
         "account.html",
-        {"user": user, "forwarding_address": forwarding_address, "imports": imports},
+        {
+            "user": user,
+            "forwarding_address": forwarding_address,
+            "forward": forwarding_box(db, user),
+            "imports": imports,
+        },
     )
 
 
@@ -1930,9 +1957,13 @@ def receive_inbound_email(
         ) from None
 
     domain = sender_domain(email)
-    # Who is this email for? An address with a +tag belongs to one user, who
-    # must be the sender. Without a tag, the old rule applies: the sender must
-    # be in ALLOWED_EMAIL_SENDERS and the parcels go to the admin owner.
+    # Who is this email for?
+    #  1. An address with a +tag belongs to one user, who must be the sender.
+    #  2. The plain shared address: if the sender is a registered user, the
+    #     parcels go to that user (SPF must pass). This is how one address
+    #     serves everyone.
+    #  3. Otherwise the old admin rule: the sender must be in
+    #     ALLOWED_EMAIL_SENDERS and the parcels go to the admin owner.
     owner_id = admin_owner_id()
     log_owner = None
     base = plus_base_address()
@@ -1944,21 +1975,23 @@ def receive_inbound_email(
             "CLOUDMAILIN_ADDRESS" in os.environ,
         )
     logger.info("Inbound email addressed to a %s address.", "personal" if tag else "shared")
-    if tag:
-        try:
+    try:
+        if tag:
             profile = accounts.find_profile_by_tag(db, tag)
-        except Exception as exc:
-            # Most likely the accounts migration has not been run. 503 makes
-            # CloudMailin retry later instead of dropping the email.
-            logger.error("Could not look up the profile (%s). Was the migration run?", type(exc).__name__)
-            raise api_error(
-                503, "profiles_unavailable", "The email could not be processed now. Try again later."
-            ) from None
-        if profile is None:
-            rejection = "unknown_recipient"
         else:
-            owner_id = log_owner = str(profile["user_id"])
-            rejection = user_sender_rejection(email, profile["email"])
+            profile = accounts.find_profile_by_email(db, sender_address(email))
+    except Exception as exc:
+        # Most likely the accounts migration has not been run. 503 makes
+        # CloudMailin retry later instead of dropping the email.
+        logger.error("Could not look up the profile (%s). Was the migration run?", type(exc).__name__)
+        raise api_error(
+            503, "profiles_unavailable", "The email could not be processed now. Try again later."
+        ) from None
+    if profile is not None:
+        owner_id = log_owner = str(profile["user_id"])
+        rejection = user_sender_rejection(email, profile["email"])
+    elif tag:
+        rejection = "unknown_recipient"
     else:
         rejection = sender_rejection(email)
     if rejection:

@@ -8,7 +8,13 @@
 <section class="admin-section">
   <h2>Your forwarding address</h2>
   {% if forwarding_address %}
+  {% if forward %}
+  <p class="muted">Forward an order or shipping email to the shared address below, from <strong>{{ user.email }}</strong>, and the parcel is added to <a href="/parcels">My parcels</a>. The same address works for everyone; the email you send from tells us whose account it is.</p>
+  <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>{{ forward.address }}</code></pre></div>
+  <p class="muted">Your personal address also works. It is yours alone:</p>
+  {% else %}
   <p class="muted">Forward an order or shipping email to this address and the parcel is added to <a href="/parcels">My parcels</a>. This address is yours alone.</p>
+  {% endif %}
   <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>{{ forwarding_address }}</code></pre></div>
   <ul class="account-rules">
     <li>Forward from <strong>{{ user.email }}</strong>. Mail from any other address is refused.</li>

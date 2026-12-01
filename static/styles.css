@@ -299,6 +299,12 @@ button.chip:hover { border-color: var(--accent); color: var(--text); background:
 .chat-form textarea:focus-visible { box-shadow: none; }
 .send-button { width: 40px; min-height: 40px; flex: 0 0 40px; padding: 0; }
 .send-button .button-loading:not([hidden])::before { margin: 0; }
+.forward-box { padding: 16px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.forward-box h2 { margin: 0 0 8px; font-size: 16px; }
+.forward-box p { margin: 0 0 10px; font-size: 14px; }
+.forward-box .code-block { margin-bottom: 10px; }
+.forward-box .muted { margin-bottom: 0; font-size: 13px; }
+main > .forward-box { margin-bottom: 16px; }
 .voice-lang { width: auto; min-height: 40px; padding: 0 6px; border: 0; background: transparent; color: var(--text-secondary); font-size: 13px; }
 .mic-button { width: 40px; min-height: 40px; flex: 0 0 40px; padding: 0; border: 1px solid var(--border); color: var(--text-secondary); background: var(--surface); }
 .mic-button:hover { border-color: var(--accent); color: var(--text); background: var(--accent-soft); }
@@ -492,6 +498,14 @@ button.copy-code:hover { border-color: var(--accent); color: #fff; background: #
   .suggestion-list { flex-wrap: nowrap; margin: 0 -12px 10px; padding: 0 12px 2px; overflow-x: auto; scrollbar-width: none; }
   .suggestion-list::-webkit-scrollbar { display: none; }
   button.chip { flex: 0 0 auto; }
+  /* With voice input shown, the input gets its own row and the language,
+     mic and send controls sit on a second row, so the text box is not squeezed. */
+  .chat-form:has([data-voice-button]:not([hidden])) { flex-wrap: wrap; padding-left: 8px; }
+  .chat-form:has([data-voice-button]:not([hidden])) textarea { flex: 1 1 100%; padding-left: 6px; }
+  .chat-form:has([data-voice-button]:not([hidden])) .voice-lang { margin-left: auto; }
+  /* The Copy button goes above a code block instead of covering the end of a long line. */
+  button.copy-code { position: static; display: block; margin: 0 0 6px auto; }
+  .code-block pre { padding-right: 16px; }
   .parcel-card { padding: 16px; }
   .parcel-status-label { font-size: 26px; }
   .tracker-label { font-size: 10.5px; }

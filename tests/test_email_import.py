@@ -931,3 +931,166 @@ def test_worst_case_gemini_time_fits_the_vercel_limit() -> None:
     with_fallback = 2 * timeout
     without_fallback = 2 * timeout + gemini_utils.RETRY_DELAY_SECONDS
     assert max(with_fallback, without_fallback) + 10 <= max_duration  # 10 s for database work
+
+
+# ---------- Large HTML emails forwarded from Gmail ----------
+
+# (builder, facts that must survive, a line that exists only in the body)
+LARGE_FORWARDS = [
+    (
+        samples.amazon_order_confirmation_html_forward,
+        ["405-7788990-1122334", "Redmi 13C 5G (Starlight Black, 6GB RAM, 128GB Storage)", "Bengaluru"],
+        "Order Total:",
+    ),
+    (
+        samples.flipkart_shipped_html_forward,
+        ["OD335577991122334455", "FMPC4455667788", "Ekart Logistics", "Hubballi",
+         "Cello Puro Steel-X Benz Water Bottle 900 ml"],
+        "Shipped via",
+    ),
+    (
+        samples.bluedart_html_forward,
+        ["81234567890", "Out for delivery", "MYSURU", "Blue Dart Express"],
+        "Our delivery executive will reach you today",
+    ),
+]
+
+
+@pytest.mark.parametrize("make_email, facts, _body_line", LARGE_FORWARDS)
+def test_large_gmail_forward_shrinks_to_the_facts(make_email, facts, _body_line) -> None:
+    html = make_email()
+    assert len(html) > 100_000  # as big as real shop emails
+
+    text = email_import.html_to_text(html)
+
+    assert len(text) < 10_000  # far below the 20,000 character limit
+    for fact in facts:
+        assert fact in text
+    assert "Forwarded message" in text  # the Gmail header block is kept
+    assert "{" not in text and "<td" not in text and "<div" not in text  # no CSS or tags
+    assert "‌" not in text and "͏" not in text  # invisible padding is gone
+    assert "Your order has been placed" not in text and "Your package is on the way" not in text  # hidden preheader
+
+
+@pytest.mark.parametrize("make_email, _facts, body_line", LARGE_FORWARDS)
+def test_repeated_desktop_and_mobile_blocks_appear_once(make_email, _facts, body_line) -> None:
+    text = email_import.html_to_text(make_email())
+
+    assert text.count(body_line) == 1
+    assert text.count("This email was sent to you because you placed an order") <= 1
+
+
+def test_stripping_a_large_email_is_fast() -> None:
+    import time
+
+    html = samples.amazon_order_confirmation_html_forward() * 4  # about 440 KB
+    started = time.perf_counter()
+    email_import.html_to_text(html)
+
+    assert time.perf_counter() - started < 2.0
+
+
+def test_hidden_elements_are_dropped_even_when_nested() -> None:
+    html = (
+        '<div>Visible one</div>'
+        '<div style="display:none"><div>Hidden inner</div><span>Hidden too</span></div>'
+        '<p hidden>Hidden by attribute</p><div>Visible two</div>'
+    )
+
+    text = email_import.html_to_text(html)
+
+    assert "Visible one" in text and "Visible two" in text
+    assert "Hidden" not in text
+
+
+def test_html_is_used_when_the_plain_part_is_a_thin_summary(email_client) -> None:
+    payload = cloudmailin_payload(
+        plain=samples.amazon_order_confirmation_plain_part(),
+        html=samples.amazon_order_confirmation_html_forward(),
+    )
+    email = email_import.InboundEmail.model_validate(payload)
+
+    text = email_import.email_text(email)
+
+    assert "405-7788990-1122334" in text  # only the HTML part has the order table
+
+
+def test_order_confirmation_without_a_tracking_number_is_logged_by_order_id(email_client) -> None:
+    email_client.gemini.replies.append(
+        gemini_reply(
+            shipment(
+                courier="Amazon", order_id="405-7788990-1122334",
+                items=["Redmi 13C 5G (Starlight Black, 6GB RAM, 128GB Storage)"],
+                status="created", eta_date=samples.eta_date(6).isoformat(),
+                destination_city="Bengaluru",
+            )
+        )
+    )
+    payload = cloudmailin_payload(
+        plain=samples.amazon_order_confirmation_plain_part(),
+        html=samples.amazon_order_confirmation_html_forward(),
+    )
+
+    response = post_email(email_client, payload)
+
+    assert response.status_code == 200 and response.json()["data"]["result"] == "imported"
+    parcel = next(
+        p for p in email_client.db.tables["parcels"] if p.get("order_id") == "405-7788990-1122334"
+    )
+    assert parcel["tracking_id"].startswith("EM-")  # no AWB yet, so a reference is made
+    assert parcel["status"] == "created" and parcel["destination"] == "Bengaluru"
+    assert parcel["eta"] is not None
+    prompt = json.loads(email_client.gemini.calls[0]["contents"])["untrusted_email_text"]
+    assert "@amazon.example" not in prompt and "test.customer@example.com" not in prompt  # masked
+    assert len(prompt) < 10_000
+
+
+def test_flipkart_forward_with_a_courier_tracking_id_is_imported(email_client) -> None:
+    email_client.gemini.replies.append(
+        gemini_reply(
+            shipment(
+                courier="Ekart Logistics", order_id="OD335577991122334455",
+                tracking_number="FMPC4455667788", status="in_transit",
+                items=["Cello Puro Steel-X Benz Water Bottle 900 ml"],
+                eta_date=samples.eta_date(4).isoformat(), destination_city="Hubballi",
+            )
+        )
+    )
+
+    response = post_email(email_client, cloudmailin_payload(html=samples.flipkart_shipped_html_forward()))
+
+    assert response.json()["data"]["result"] == "imported"
+    parcel = email_client.db.parcel("FMPC4455667788")
+    assert parcel["order_id"] == "OD335577991122334455" and parcel["status"] == "in_transit"
+
+
+def test_blue_dart_forward_updates_status_and_city(email_client) -> None:
+    email_client.gemini.replies.append(
+        gemini_reply(
+            shipment(
+                courier="Blue Dart Express", tracking_number="81234567890",
+                status="out_for_delivery", destination_city="MYSURU",
+            )
+        )
+    )
+
+    response = post_email(email_client, cloudmailin_payload(html=samples.bluedart_html_forward()))
+
+    assert response.json()["data"]["result"] == "imported"
+    assert email_client.db.parcel("81234567890")["status"] == "out_for_delivery"
+
+
+def test_a_value_gemini_invents_is_dropped_from_a_large_forward(email_client) -> None:
+    email_client.gemini.replies.append(
+        gemini_reply(
+            shipment(
+                courier="Ekart Logistics", order_id="OD335577991122334455",
+                tracking_number="FMPC0000000000",  # not in the email
+                status="in_transit",
+            )
+        )
+    )
+
+    post_email(email_client, cloudmailin_payload(html=samples.flipkart_shipped_html_forward()))
+
+    assert not any(p["tracking_id"] == "FMPC0000000000" for p in email_client.db.tables["parcels"])

@@ -184,22 +184,93 @@ def test_secret_is_still_required_for_user_addresses(ctx) -> None:
     assert post_email(ctx, payload_to(ALICE_ADDRESS), headers={}).status_code == 401
 
 
-def test_untagged_address_keeps_the_admin_rules(ctx) -> None:
-    # The registered email of a user is not on the admin allowlist.
-    refused = post_email(ctx, payload_to(BASE, sender=ALICE.email))
+def test_untagged_address_keeps_the_admin_rules_for_unregistered_senders(ctx) -> None:
+    # Neither registered nor on the admin allowlist: refused.
+    refused = post_email(ctx, payload_to(BASE, sender="stranger@example.com"))
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "sender_not_allowed"
 
+    # On the allowlist and not a registered user: admin behaviour, admin owner.
     ctx.gemini.replies.append(gemini_reply(shipment(tracking_number="81234567890", status="in_transit")))
     allowed = post_email(ctx, payload_to(BASE, sender="test.customer@example.com"))
     assert allowed.status_code == 200
     assert ctx.db.parcel("81234567890")["owner_id"] == OWNER_ID
 
 
+# ---------- One shared address for everyone ----------
+
+
+def test_shared_address_imports_into_the_senders_own_account(ctx) -> None:
+    reply_with_shipment(ctx)
+
+    response = post_email(ctx, payload_to(BASE, sender=ALICE.email))
+
+    assert response.status_code == 200
+    assert response.json()["data"]["result"] == "imported"
+    assert ctx.db.parcel("81234567890")["owner_id"] == ALICE.id
+    assert import_rows(ctx)[-1]["owner_id"] == ALICE.id
+
+
+def test_shared_address_sends_each_user_to_their_own_account(ctx) -> None:
+    reply_with_shipment(ctx)
+    post_email(ctx, payload_to(BASE, sender=ALICE.email))
+    ctx.gemini.replies.append(
+        gemini_reply(shipment(courier="Amazon", order_id="402-1234567-7654321", status="created"))
+    )
+
+    bobs_mail = payload_to(BASE, sender=BOB.email)
+    bobs_mail["plain"] = "Thanks for your order. Amazon order 402-1234567-7654321 is confirmed."
+    post_email(ctx, bobs_mail)
+
+    assert ctx.db.parcel("81234567890")["owner_id"] == ALICE.id
+    bobs = [p for p in ctx.db.tables["parcels"] if p["owner_id"] == BOB.id]
+    assert len(bobs) == 1 and bobs[0].get("order_id") == "402-1234567-7654321"
+
+
+def test_shared_address_matches_sender_ignoring_case_and_display_name(ctx) -> None:
+    reply_with_shipment(ctx)
+    sender = f"Alice <{ALICE.email.upper()}>"
+
+    response = post_email(ctx, payload_to(BASE, sender=sender))
+
+    assert response.status_code == 200
+    assert ctx.db.parcel("81234567890")["owner_id"] == ALICE.id
+
+
+def test_shared_address_requires_spf_for_registered_senders(ctx, monkeypatch) -> None:
+    monkeypatch.setenv("INBOUND_REQUIRE_SPF", "false")
+
+    response = post_email(ctx, payload_to(BASE, sender=ALICE.email, spf="fail"))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "spf_not_passed"
+    assert ctx.gemini.replies == []  # rejected before Gemini was called
+
+
+def test_registered_user_on_the_admin_allowlist_still_goes_to_their_own_account(ctx, monkeypatch) -> None:
+    monkeypatch.setenv("ALLOWED_EMAIL_SENDERS", ALICE.email)
+    reply_with_shipment(ctx)
+
+    post_email(ctx, payload_to(BASE, sender=ALICE.email))
+
+    assert ctx.db.parcel("81234567890")["owner_id"] == ALICE.id  # not the admin owner
+
+
+def test_shared_address_works_even_without_cloudmailin_address_setting(ctx, monkeypatch) -> None:
+    monkeypatch.delenv("CLOUDMAILIN_ADDRESS")
+    reply_with_shipment(ctx)
+
+    response = post_email(ctx, payload_to(BASE, sender=ALICE.email))
+
+    assert response.status_code == 200
+    assert ctx.db.parcel("81234567890")["owner_id"] == ALICE.id
+
+
 def test_tags_are_ignored_when_the_base_address_is_not_configured(ctx, monkeypatch) -> None:
     monkeypatch.delenv("CLOUDMAILIN_ADDRESS")
 
-    response = post_email(ctx, payload_to(ALICE_ADDRESS))
+    # A stranger using a tag: the tag means nothing, so the admin rule applies.
+    response = post_email(ctx, payload_to(ALICE_ADDRESS, sender="stranger@example.com"))
 
     assert response.status_code == 403
     assert response.json()["error"]["code"] == "sender_not_allowed"  # the admin rule
@@ -336,7 +407,7 @@ def test_logs_say_whether_the_address_was_personal(ctx, caplog) -> None:
 def test_logs_warn_when_the_base_address_is_missing(ctx, monkeypatch, caplog) -> None:
     monkeypatch.delenv("CLOUDMAILIN_ADDRESS")
     with caplog.at_level("INFO", logger="app"):
-        post_email(ctx, payload_to(ALICE_ADDRESS))
+        post_email(ctx, payload_to(ALICE_ADDRESS, sender="stranger@example.com"))
     assert "CLOUDMAILIN_ADDRESS is missing or empty" in caplog.text
     assert "addressed to a shared address" in caplog.text
 
@@ -379,3 +450,53 @@ def test_missing_profiles_table_returns_a_retryable_503(ctx, monkeypatch) -> Non
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "profiles_unavailable"
     assert ctx.gemini.calls == []
+
+
+# ---------- The forwarding box (home page, My parcels, My account) ----------
+
+
+@pytest.mark.parametrize("path", ["/", "/parcels", "/account"])
+def test_signed_in_pages_show_the_shared_address_and_the_users_email(ctx, path) -> None:
+    sign_in(ctx, ALICE)
+
+    page = ctx.client.get(path).text
+
+    assert "abc123@cloudmailin.example" in page  # the plain shared address
+    assert ALICE.email in page
+    if path != "/account":  # the account page words it differently
+        assert "Forward your Amazon, Flipkart or Blue Dart emails to this address" in page
+        assert f"from {ALICE.email}" in page
+    assert BOB.email not in page  # never another user's email
+
+
+def test_the_forwarding_box_is_hidden_when_signed_out_or_not_configured(ctx, monkeypatch) -> None:
+    ctx.client.cookies.clear()
+    assert "abc123@cloudmailin.example" not in ctx.client.get("/").text
+
+    sign_in(ctx, ALICE)
+    monkeypatch.delenv("CLOUDMAILIN_ADDRESS")
+    assert "Forward your order emails" not in ctx.client.get("/").text
+
+
+def test_signing_in_creates_the_profile_the_shared_address_needs(ctx, monkeypatch) -> None:
+    carol = accounts.AccountUser(id="60000000-0000-4000-8000-000000000001", email="carol@example.com")
+    monkeypatch.setattr(accounts, "check_password", lambda email, password: carol)
+    assert not any(p["user_id"] == carol.id for p in ctx.db.tables["profiles"])
+
+    page = ctx.client.get("/login")
+    token = page.text.split('name="form_token" value="')[1].split('"')[0]
+    response = ctx.client.post(
+        "/login",
+        data={"form_token": token, "email": carol.email, "password": "long-enough-1"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    assert any(p["user_id"] == carol.id and p["email"] == carol.email for p in ctx.db.tables["profiles"])
+    # ...so mail from carol to the shared address is now recognised as hers.
+    ctx.gemini.replies.append(
+        gemini_reply(shipment(tracking_number="81234567890", status="in_transit"))
+    )
+    imported = post_email(ctx, payload_to(BASE, sender=carol.email))
+    assert imported.status_code == 200
+    assert ctx.db.parcel("81234567890")["owner_id"] == carol.id

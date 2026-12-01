@@ -1,0 +1,9 @@
+{# Shown after sign-in. `forward` = {address, email}; see forwarding_box() in app.py. #}
+{% if forward %}
+<section class="forward-box" aria-labelledby="forward-title">
+  <h2 id="forward-title">Forward your order emails</h2>
+  <p>Forward your Amazon, Flipkart or Blue Dart emails to this address, <strong>from {{ forward.email }}</strong>. They will appear in <a href="/parcels">My parcels</a> automatically.</p>
+  <div class="code-block"><button type="button" class="copy-code" data-copy-code>Copy</button><pre><code>{{ forward.address }}</code></pre></div>
+  <p class="muted">The same address works for everyone. Your parcels are matched by the email you send from. Use Forward (not "Forward as attachment"). If a large email is refused, upload a screenshot or PDF on My parcels instead.</p>
+</section>
+{% endif %}

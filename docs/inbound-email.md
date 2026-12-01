@@ -64,8 +64,30 @@ that user's registered email, and SPF is `pass`. Otherwise the answer is 403
 creates or updates parcels owned by that user and is logged in that user's
 import log. Each user is limited to 5 emails a minute.
 
-An address **without** a tag works as before: the sender must be in
-`ALLOWED_EMAIL_SENDERS` and the parcels belong to the admin owner.
+## One shared address for everyone
+
+Everyone can also forward to the **plain** CloudMailin address (no `+tag`). The
+sender's email says whose parcels they are, so one address serves all users:
+
+1. If the envelope sender is a registered user's email, SPF is `pass` (always
+   required here, whatever `INBOUND_REQUIRE_SPF` says), the parcels are created
+   or updated in **that user's** account and logged in their import log. This
+   is true even if the same address is also in `ALLOWED_EMAIL_SENDERS`.
+2. If the sender is not a registered user, the old admin rule applies: the
+   sender must be in `ALLOWED_EMAIL_SENDERS` and the parcels belong to the
+   admin owner.
+3. Anyone else gets 403 `sender_not_allowed`.
+
+The profile row that links an email to a user is created when the user signs
+in or signs up (or opens a page that shows the forwarding box). A user who has
+never signed in since the accounts migration has no profile yet and is treated
+as unregistered.
+
+**Limit:** the sender address in an email is easy to forge. SPF shows that the
+sending server may send for that domain, which stops casual forging, and the
+secret header keeps strangers from posting to the endpoint. With "Confirm
+email" off, someone could also register an address that is not theirs and then
+receive that person's forwarded parcels. Turn "Confirm email" on for real use.
 
 ## What is extracted
 
@@ -150,7 +172,10 @@ Example success body:
 - **Per-user sender check.** For a personal address, `envelope.from` must equal
   the owner's registered email and SPF must always pass. The tag only says whose
   address it is; it is not a password.
-- **Sender allowlist (untagged address).** `envelope.from` must be in
+- **Registered sender (shared address).** If `envelope.from` is a registered
+  user's email and SPF passes, the mail goes to that user. Nothing else about
+  the email can pick the owner.
+- **Sender allowlist (untagged address, sender not registered).** `envelope.from` must be in
   `ALLOWED_EMAIL_SENDERS`, and by default SPF must pass. **Limits:** a sender address is easy to forge;
   SPF only shows that the sending server may send mail for that domain, not
   who the person is; and Gmail's automatic forwarding can change the envelope
@@ -213,5 +238,13 @@ each test.
 - A 10-digit tracking number on a line that mentions a phone is masked and
   lost.
 - Attachments (PDF invoices) are ignored.
-- Emails to the untagged address, and the admin paste box, still create
-  parcels owned by the admin owner (`SAMPLE_OWNER_ID`).
+- **Email size.** CloudMailin's free plan rejects messages over 512 KB before
+  they reach this app (this app's own limit is 1 MB). Forward inline with
+  Gmail's normal **Forward**, not "Forward as attachment", which wraps the
+  whole message again. A typical order email is 50 to 250 KB of HTML. If a
+  message is refused for size, upload a screenshot or PDF on My parcels
+  instead. The text sent to Gemini is cleaned first (hidden text, CSS and
+  repeated blocks removed), which is why a 110 KB email becomes about 7 KB.
+- Emails to the untagged address from a sender who is not a registered user,
+  and the admin paste box, still create parcels owned by the admin owner
+  (`SAMPLE_OWNER_ID`).

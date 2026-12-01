@@ -251,6 +251,20 @@ def get_or_create_profile(db, user_id: str, email: str) -> dict | None:
         return None
 
 
+def find_profile_by_email(db, email: str) -> dict | None:
+    """The user registered with this email. Emails are stored in lower case
+    and are unique, so at most one row matches."""
+    rows = (
+        db.table("profiles")
+        .select("user_id,email,forward_tag")
+        .eq("email", normalise_email(email))
+        .limit(1)
+        .execute()
+        .data
+    )
+    return rows[0] if rows else None
+
+
 def find_profile_by_tag(db, tag: str) -> dict | None:
     rows = (
         db.table("profiles")

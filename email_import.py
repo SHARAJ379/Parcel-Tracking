@@ -251,12 +251,28 @@ def message_id_hash(email: InboundEmail) -> str | None:
 # ---------- Email text ----------
 
 
-class _TextExtractor(HTMLParser):
-    """Turn an HTML email into plain text with the standard library only."""
+# Marketing emails hide a "preheader" and pad it with invisible characters.
+HIDDEN_STYLE = re.compile(
+    r"display\s*:\s*none|visibility\s*:\s*hidden|mso-hide\s*:\s*all"
+    r"|max-height\s*:\s*0(?:px)?\s*(?:;|$)|font-size\s*:\s*0(?:px)?\s*(?:;|$)"
+    r"|opacity\s*:\s*0\s*(?:;|$)",
+    re.IGNORECASE,
+)
+INVISIBLE_CHARS = re.compile("[\u00ad\u034f\u200b-\u200f\u2060\u2064\ufeff]")
+VOID_TAGS = {"br", "img", "hr", "meta", "link", "input", "wbr"}
+DUPLICATE_MIN_CHARS = 15  # shorter lines ("Qty 1", "Total") may legitimately repeat
 
-    SKIP_TAGS = {"script", "style", "head", "title"}
+
+class _TextExtractor(HTMLParser):
+    """Turn an HTML email into plain text with the standard library only.
+
+    Besides scripts and styles, elements hidden with inline CSS are dropped,
+    so hidden preheader text does not use up the text limit.
+    """
+
+    SKIP_TAGS = {"script", "style", "head", "title", "svg", "noscript", "template"}
     BLOCK_TAGS = {
-        "br", "p", "div", "tr", "li", "table", "section",
+        "br", "p", "div", "tr", "li", "table", "section", "blockquote",
         "h1", "h2", "h3", "h4", "h5", "h6",
     }
 
@@ -264,8 +280,22 @@ class _TextExtractor(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self.skip_depth = 0
+        self.hidden_tag: str | None = None  # the hidden element we are inside
+        self.hidden_depth = 0
 
     def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in VOID_TAGS:
+            if tag == "br" and not self.hidden_depth:
+                self.parts.append("\n")
+            return
+        if self.hidden_depth:
+            if tag == self.hidden_tag:
+                self.hidden_depth += 1
+            return
+        attributes = dict(attrs)
+        if "hidden" in attributes or HIDDEN_STYLE.search(attributes.get("style") or ""):
+            self.hidden_tag, self.hidden_depth = tag, 1
+            return
         if tag in self.SKIP_TAGS:
             self.skip_depth += 1
         elif tag in self.BLOCK_TAGS:
@@ -274,22 +304,42 @@ class _TextExtractor(HTMLParser):
             self.parts.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
+        if tag in VOID_TAGS:
+            return
+        if self.hidden_depth:
+            if tag == self.hidden_tag:
+                self.hidden_depth -= 1
+            return
         if tag in self.SKIP_TAGS:
             self.skip_depth = max(0, self.skip_depth - 1)
         elif tag in self.BLOCK_TAGS:
             self.parts.append("\n")
 
     def handle_data(self, data: str) -> None:
-        if not self.skip_depth:
+        if not self.skip_depth and not self.hidden_depth:
             self.parts.append(data)
 
 
 def tidy_text(text: str) -> str:
-    """Collapse spaces, drop quote markers ('> ') and extra blank lines."""
+    """Clean text before it goes to Gemini.
+
+    Collapses spaces, drops quote markers ('> ' of forwarded mail), invisible
+    padding characters, lines with no letters or digits (dividers like '|'),
+    and repeated long lines (shops send the same block once for desktop and
+    once for mobile). Blank lines are limited to one in a row.
+    """
+    text = INVISIBLE_CHARS.sub("", text)
+    seen: set[str] = set()
     lines = []
     for line in text.replace("\r\n", "\n").split("\n"):
         line = re.sub(r"^(?:\s*>)+\s?", "", line)
-        line = re.sub(r"[ \t ]+", " ", line).strip()
+        line = re.sub(r"[ \t\u00a0]+", " ", line).strip()
+        if line and not re.search(r"[^\W_]", line):
+            continue  # only punctuation, such as "|" or "* * *"
+        if len(line) >= DUPLICATE_MIN_CHARS:
+            if line in seen:
+                continue
+            seen.add(line)
         lines.append(line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
@@ -306,11 +356,17 @@ def looks_like_html(text: str) -> bool:
 
 
 def email_text(email: InboundEmail) -> str:
-    """Use the plain-text part, or the HTML part if plain text is missing or
-    too short (some shops send only "view this email in a browser")."""
+    """Use the plain-text part, or the HTML part when the plain text is
+    missing, very short ("view this email in a browser"), or clearly holds
+    less than the HTML (order tables often exist only in the HTML)."""
     plain = tidy_text(email.plain or "")
-    if email.html and len(re.sub(r"\s", "", plain)) < 200:
-        return html_to_text(email.html)
+    if not email.html:
+        return plain
+    html_text = html_to_text(email.html)
+    plain_size = len(re.sub(r"\s", "", plain))
+    html_size = len(re.sub(r"\s", "", html_text))
+    if plain_size < 200 or html_size > 2 * plain_size:
+        return html_text
     return plain
 
 
