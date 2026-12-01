@@ -37,6 +37,11 @@ or shipping email; the app does not call courier APIs.
   the email, then creates or updates the parcel and sends the webhook when the
   status changes. Search by tracking ID, AWB or order ID. See
   [docs/inbound-email.md](./docs/inbound-email.md).
+- **Parcels from a screenshot or PDF.** On **My parcels**, a signed-in user uploads
+  an order page as PNG, JPEG or PDF (up to 4 MB). Gemini reads the text, then the
+  same checks as for emails keep only values written in the file. The file is
+  held in memory for the request and never stored. See
+  [docs/upload-import.md](./docs/upload-import.md).
 - **Admin dashboard** for parcels, email imports (with a "Paste email text"
   box), API keys, webhooks and delivery logs, behind
   a signed session cookie and CSRF tokens.
@@ -140,6 +145,7 @@ app.py          FastAPI app: pages, admin, /api/v1 routes, Gemini assistant
 webhooks.py     Webhook URL checks, signed delivery, retries, logging
 accounts.py     Supabase sign-up/sign-in, signed user cookie, profiles
 email_import.py Forwarded email -> Gemini extraction -> validated parcel updates
+upload_import.py Screenshot or PDF -> Gemini reads text -> email_import.py pipeline
 gemini_utils.py Optional fallback model when Gemini is busy or slow
 templates/      Jinja pages
 static/         CSS, small JavaScript, link preview image
@@ -155,6 +161,7 @@ docs/           Database setup, API notes, testing, webhook walkthrough
 - [Database setup](./docs/database.md)
 - [API notes](./docs/api.md)
 - [Parcels from forwarded emails](./docs/inbound-email.md)
+- [Parcels from screenshots and PDFs](./docs/upload-import.md)
 - [Testing](./docs/testing.md)
 - [Testing a webhook](./docs/webhook-testing.md)
 - [Contributing](./CONTRIBUTING.md) · [Security policy](./SECURITY.md)

@@ -23,6 +23,11 @@ parcel/timeline queries remain separate.
 - `POST /api/v1/inbound-email`: CloudMailin target for forwarded emails. It
   uses `Authorization: Bearer <INBOUND_EMAIL_SECRET>` instead of an API key.
   See [inbound-email.md](./inbound-email.md) for the payload and status codes.
+- `POST /parcels/upload` (browser form, not part of the API-key API): a
+  signed-in user uploads an order screenshot or PDF on **My parcels**. It needs
+  the user session cookie and the form's `csrf_token`, takes one multipart
+  `file` field and answers `303` back to `/parcels?notice=...`. See
+  [upload-import.md](./upload-import.md).
 
 `{tracking_id}` and IDs in chat may also be a courier AWB number or a shop
 order ID. Lookup tries the tracking ID, then the AWB, then the order ID. If an

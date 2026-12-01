@@ -13,7 +13,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Form
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -44,6 +44,7 @@ from email_import import (
     user_sender_rejection,
 )
 from gemini_utils import generate_with_fallback
+from upload_import import MAX_UPLOAD_BYTES, UploadRejected, check_upload, import_upload
 from webhooks import deliver_status_updated, validate_webhook_url
 
 load_dotenv(".env.local")
@@ -85,6 +86,7 @@ USER_LOGIN_ATTEMPTS_PER_IP = 10  # per minute; several users can share one IP
 USER_LOGIN_ATTEMPTS_PER_EMAIL = 5  # per minute
 USER_SIGNUPS_PER_IP = 5  # per minute
 USER_EMAIL_IMPORTS_PER_MINUTE = 5  # per user, on top of the shared limit
+USER_UPLOAD_IMPORTS_PER_MINUTE = 3  # per user; each upload makes two Gemini calls
 
 
 def get_rate_limit_requests() -> int:
@@ -821,7 +823,7 @@ def health_check() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse, include_in_schema=False)
 def public_tracking(
     request: Request,
     tracking_id: str | None = None,
@@ -1162,7 +1164,7 @@ def answer_chat(
     return data, parcel, timeline
 
 
-@app.post("/ui/assistant")
+@app.post("/ui/assistant", include_in_schema=False)
 def ask_public_parcel_assistant(
     payload: AssistantRequest,
     request: Request,
@@ -1193,7 +1195,7 @@ LOGIN_NOTICES = {
 }
 
 
-@app.get("/login", response_class=HTMLResponse)
+@app.get("/login", response_class=HTMLResponse, include_in_schema=False)
 def login_page(request: Request, notice: str | None = None) -> HTMLResponse:
     if current_user(request):
         return RedirectResponse("/parcels", status_code=303)
@@ -1204,7 +1206,7 @@ def login_page(request: Request, notice: str | None = None) -> HTMLResponse:
     )
 
 
-@app.post("/login")
+@app.post("/login", include_in_schema=False)
 def login(
     request: Request,
     email: str = Form(..., max_length=254),
@@ -1230,14 +1232,14 @@ def login(
     return start_user_session(user, "/parcels")
 
 
-@app.get("/signup", response_class=HTMLResponse)
+@app.get("/signup", response_class=HTMLResponse, include_in_schema=False)
 def signup_page(request: Request) -> HTMLResponse:
     if current_user(request):
         return RedirectResponse("/parcels", status_code=303)
     return render_auth_form(request, "signup.html", {"error": None, "email": ""})
 
 
-@app.post("/signup")
+@app.post("/signup", include_in_schema=False)
 def signup(
     request: Request,
     email: str = Form(..., max_length=254),
@@ -1269,7 +1271,7 @@ def signup(
     )
 
 
-@app.post("/logout")
+@app.post("/logout", include_in_schema=False)
 def logout(request: Request, csrf_token: str = Form(...)) -> RedirectResponse:
     session = require_user(request)
     verify_csrf(request, session, csrf_token)
@@ -1278,9 +1280,93 @@ def logout(request: Request, csrf_token: str = Form(...)) -> RedirectResponse:
     return response
 
 
-@app.get("/parcels", response_class=HTMLResponse)
+UPLOAD_NOTICES = {
+    "upload_imported": ("A parcel was added from your file.", "success"),
+    "upload_updated": ("Your file updated an existing parcel.", "success"),
+    "upload_unchanged": ("That parcel is already up to date. Nothing changed.", "success"),
+    "upload_no_shipment": (
+        "No order or tracking number could be verified in that file. Nothing was added.", "error",
+    ),
+    "upload_failed": ("The file could not be used. Nothing was added.", "error"),
+    "upload_empty": ("Choose a file first.", "error"),
+    "upload_too_large": ("That file is too large. The limit is 4 MB.", "error"),
+    "upload_bad_type": ("Only PNG, JPEG or PDF files are accepted.", "error"),
+    "upload_rate_limited": ("Too many uploads. Try again in a minute.", "error"),
+    "upload_unreadable": (
+        "The assistant could not read this file (the model may not accept images or PDFs). Nothing was added.",
+        "error",
+    ),
+    "upload_retry": ("The assistant is busy or over its quota. Try again in a few minutes.", "error"),
+}
+
+
+@app.post("/parcels/upload", include_in_schema=False)
+def upload_parcel_file(
+    request: Request,
+    csrf_token: str = Form(...),
+    file: UploadFile = File(...),
+    db: Client = Depends(get_supabase_client),
+    gemini_client: genai.Client = Depends(get_gemini_client),
+) -> RedirectResponse:
+    """Add a parcel from an order screenshot or PDF to the signed-in user only.
+
+    The owner is always the session's user, never a form field. The file is
+    read into memory, checked, sent to Gemini and dropped; it is never saved.
+    """
+    user = require_user(request)
+    verify_csrf(request, user, csrf_token)
+
+    def back(notice: str) -> RedirectResponse:
+        return RedirectResponse(f"/parcels?notice={notice}", status_code=303)
+
+    # Read one byte past the limit so an oversized file is noticed without
+    # loading all of it.
+    data = file.file.read(MAX_UPLOAD_BYTES + 1)
+    try:
+        # Cheap file checks first, so a bad file does not use up the limit.
+        check_upload(data)
+    except UploadRejected as exc:
+        return back(exc.code)
+
+    try:
+        consume_email_import_limit(db)
+        consume_user_import_limit(
+            db, user["uid"], "upload-import-user", USER_UPLOAD_IMPORTS_PER_MINUTE
+        )
+    except HTTPException as exc:
+        if exc.status_code != 429:
+            raise
+        return back("upload_rate_limited")
+
+    try:
+        outcome = import_upload(
+            data,
+            db=db,
+            gemini_client=gemini_client,
+            model=get_gemini_model(),
+            owner_id=user["uid"],
+        )
+    except UploadRejected as exc:
+        return back(exc.code)
+    except EmailImportError as exc:
+        record_import(db, source="upload", result="failed", reason=exc.reason, owner_id=user["uid"])
+        # An upstream error (not busy, not quota) usually means Gemini refused
+        # the file or the model does not accept it, so retrying will not help.
+        return back("upload_unreadable" if exc.reason == "assistant_upstream_error" else "upload_retry")
+    record_import(
+        db,
+        source="upload",
+        result=outcome.result,
+        reason=outcome.reason,
+        tracking_ids=outcome.tracking_ids,
+        owner_id=user["uid"],
+    )
+    return back(f"upload_{outcome.result}")
+
+
+@app.get("/parcels", response_class=HTMLResponse, include_in_schema=False)
 def my_parcels(
-    request: Request, db: Client = Depends(get_supabase_client)
+    request: Request, notice: str | None = None, db: Client = Depends(get_supabase_client)
 ) -> HTMLResponse:
     """Only the signed-in user's own parcels: the owner_id filter is the rule."""
     user = require_user(request)
@@ -1293,11 +1379,18 @@ def my_parcels(
         .execute()
     )
     return templates.TemplateResponse(
-        request, "my_parcels.html", {"user": user, "parcels": result.data or []}
+        request,
+        "my_parcels.html",
+        {
+            "user": user,
+            "parcels": result.data or [],
+            "notice": UPLOAD_NOTICES.get(notice or ""),
+            "max_upload_mb": MAX_UPLOAD_BYTES // 1_000_000,
+        },
     )
 
 
-@app.get("/account", response_class=HTMLResponse)
+@app.get("/account", response_class=HTMLResponse, include_in_schema=False)
 def my_account(
     request: Request, db: Client = Depends(get_supabase_client)
 ) -> HTMLResponse:
@@ -1329,7 +1422,7 @@ def my_account(
     )
 
 
-@app.get("/admin/login", response_class=HTMLResponse)
+@app.get("/admin/login", response_class=HTMLResponse, include_in_schema=False)
 def admin_login_page(request: Request) -> HTMLResponse:
     session = decode_admin_session(request.cookies.get(ADMIN_SESSION_COOKIE))
     if session:
@@ -1337,7 +1430,7 @@ def admin_login_page(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "admin_login.html", {"error": None})
 
 
-@app.post("/admin/login")
+@app.post("/admin/login", include_in_schema=False)
 def admin_login(
     request: Request,
     username: str = Form(...),
@@ -1366,7 +1459,7 @@ def admin_login(
     return response
 
 
-@app.post("/admin/logout")
+@app.post("/admin/logout", include_in_schema=False)
 def admin_logout(
     request: Request,
     csrf_token: str = Form(...),
@@ -1378,7 +1471,7 @@ def admin_logout(
     return response
 
 
-@app.get("/admin", response_class=HTMLResponse)
+@app.get("/admin", response_class=HTMLResponse, include_in_schema=False)
 def admin_dashboard(
     request: Request,
     notice: str | None = None,
@@ -1455,7 +1548,7 @@ def parse_admin_eta(value: str) -> datetime | None:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=IST)
 
 
-@app.post("/admin/parcels")
+@app.post("/admin/parcels", include_in_schema=False)
 def admin_create_parcel(
     request: Request,
     csrf_token: str = Form(...),
@@ -1486,7 +1579,7 @@ def admin_create_parcel(
     return RedirectResponse("/admin?notice=parcel_created", status_code=303)
 
 
-@app.post("/admin/parcels/{tracking_id}/status")
+@app.post("/admin/parcels/{tracking_id}/status", include_in_schema=False)
 def admin_update_status(
     request: Request,
     tracking_id: str,
@@ -1547,17 +1640,23 @@ def consume_email_import_limit(db: Client) -> None:
         )
 
 
-def consume_user_import_limit(db: Client, user_id: str) -> None:
-    """One user cannot use up the whole shared import limit (and Gemini)."""
+def consume_user_import_limit(
+    db: Client,
+    user_id: str,
+    kind: str = "email-import-user",
+    limit: int = USER_EMAIL_IMPORTS_PER_MINUTE,
+) -> None:
+    """One user cannot use up the whole shared import limit (and Gemini).
+    `kind` keeps the counters of emails and uploads apart."""
     window_start = datetime.now(timezone.utc).replace(second=0, microsecond=0)
-    subject = hashlib.sha256(f"email-import-user:{user_id}".encode("utf-8")).hexdigest()
+    subject = hashlib.sha256(f"{kind}:{user_id}".encode("utf-8")).hexdigest()
     result = db.rpc(
         "consume_rate_limit",
         {
             "p_api_key_id": None,
             "p_client_ip_hash": subject,
             "p_window_start": window_start.isoformat(),
-            "p_limit": USER_EMAIL_IMPORTS_PER_MINUTE,
+            "p_limit": limit,
         },
     ).execute()
     if not result.data or not result.data[0]["allowed"]:
@@ -1569,7 +1668,7 @@ def consume_user_import_limit(db: Client, user_id: str) -> None:
         )
 
 
-@app.post("/admin/email-imports")
+@app.post("/admin/email-imports", include_in_schema=False)
 def admin_import_email_text(
     request: Request,
     csrf_token: str = Form(...),
@@ -1602,7 +1701,7 @@ def admin_import_email_text(
     return RedirectResponse(f"/admin?notice=email_{outcome.result}#email", status_code=303)
 
 
-@app.post("/admin/api-keys")
+@app.post("/admin/api-keys", include_in_schema=False)
 def admin_create_api_key(
     request: Request,
     csrf_token: str = Form(...),
@@ -1641,7 +1740,7 @@ def admin_create_api_key(
     return response
 
 
-@app.post("/admin/api-keys/{key_id}/revoke")
+@app.post("/admin/api-keys/{key_id}/revoke", include_in_schema=False)
 def admin_revoke_api_key(
     request: Request,
     key_id: UUID,
@@ -1659,12 +1758,12 @@ def admin_revoke_api_key(
     return RedirectResponse("/admin?notice=api_key_revoked", status_code=303)
 
 
-@app.get("/docs-guide", response_class=HTMLResponse)
+@app.get("/docs-guide", response_class=HTMLResponse, include_in_schema=False)
 def docs_guide(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "docs_guide.html", {})
 
 
-@app.get("/privacy", response_class=HTMLResponse)
+@app.get("/privacy", response_class=HTMLResponse, include_in_schema=False)
 def privacy_policy(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(request, "privacy.html", {})
 

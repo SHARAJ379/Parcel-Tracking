@@ -47,6 +47,8 @@ marketing filler.
   otherwise one retry.
 - `email_import.py` — forwarded email import: redaction, Gemini extraction,
   validation, parcel create/update. Docs in `docs/inbound-email.md`.
+- `upload_import.py` — screenshot/PDF import: file checks, Gemini reads the text, then
+  the `email_import.py` pipeline. Docs in `docs/upload-import.md`.
 - `templates/`, `static/` — Jinja pages, CSS, small JS for chat and copy buttons.
 - `supabase/migrations/` — SQL the user runs in the Supabase SQL Editor.
 - `tests/test_app.py`, `tests/test_email_import.py` — pytest suites with fake

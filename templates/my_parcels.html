@@ -5,6 +5,19 @@
   <div><h1>My parcels</h1><p>Signed in as {{ user.email }}. Only you can see these.</p></div>
 </section>
 
+{% if notice %}<p class="notice notice-{{ notice[1] }}" role="{{ 'alert' if notice[1] == 'error' else 'status' }}">{{ notice[0] }}</p>{% endif %}
+
+<section class="parcel-card" aria-labelledby="upload-heading">
+  <h2 id="upload-heading">Add a parcel from a screenshot or PDF</h2>
+  <p class="muted">Upload an order or shipping page as PNG, JPEG or PDF, up to {{ max_upload_mb }} MB. The assistant reads it and adds the parcel to your account. The file is not stored.</p>
+  <form method="post" action="/parcels/upload" enctype="multipart/form-data" class="upload-form">
+    <input type="hidden" name="csrf_token" value="{{ user.csrf }}">
+    <label for="parcel-file">File</label>
+    <input id="parcel-file" type="file" name="file" accept="image/png,image/jpeg,application/pdf,.png,.jpg,.jpeg,.pdf" required>
+    <button type="submit">Import parcel</button>
+  </form>
+</section>
+
 {% if parcels %}
 <div class="table-scroll" role="region" aria-label="My parcels" tabindex="0">
   <table>

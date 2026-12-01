@@ -391,6 +391,29 @@ facts as JSON. Follow these rules:
 """
 
 
+def gemini_failure(exc: Exception) -> EmailImportError:
+    """Turn a Gemini error into a short reason code. Shared with upload_import.py."""
+    if isinstance(exc, httpx2.TimeoutException):
+        return EmailImportError("assistant_timeout")
+    code = getattr(exc, "code", None)
+    if code == 429:
+        logger.warning("Gemini quota limit reached during import.")
+        return EmailImportError("assistant_quota_exceeded")
+    if code == 504:
+        logger.warning("Gemini deadline exceeded during import.")
+        return EmailImportError("assistant_timeout")
+    if code in (500, 503):
+        logger.warning("Gemini busy during import (HTTP %s).", code)
+        return EmailImportError("assistant_busy")
+    logger.error(
+        "Gemini import failed with HTTP status %s (%s): %s",
+        code,
+        getattr(exc, "status", None),
+        getattr(exc, "message", None),
+    )
+    return EmailImportError("assistant_upstream_error")
+
+
 def extract_shipments(
     text: str, gemini_client: genai.Client, model: str, today: date
 ) -> list[ExtractedShipment] | None:
@@ -412,25 +435,8 @@ def extract_shipments(
                 response_schema=ExtractionResult,
             ),
         )
-    except httpx2.TimeoutException:
-        raise EmailImportError("assistant_timeout") from None
-    except genai_errors.APIError as exc:
-        if exc.code == 429:
-            logger.warning("Gemini quota limit reached during email import.")
-            raise EmailImportError("assistant_quota_exceeded") from None
-        if exc.code == 504:
-            logger.warning("Gemini deadline exceeded during email import.")
-            raise EmailImportError("assistant_timeout") from None
-        if exc.code in (500, 503):
-            logger.warning("Gemini busy during email import (HTTP %s).", exc.code)
-            raise EmailImportError("assistant_busy") from None
-        logger.error(
-            "Gemini email extraction failed with HTTP status %s (%s): %s",
-            exc.code,
-            exc.status,
-            exc.message,
-        )
-        raise EmailImportError("assistant_upstream_error") from None
+    except (httpx2.TimeoutException, genai_errors.APIError) as exc:
+        raise gemini_failure(exc) from None
 
     # Validate again here: the schema is a request to Gemini, not a guarantee.
     try:

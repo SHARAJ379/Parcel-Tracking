@@ -186,6 +186,11 @@ logged with source `admin_paste`. Use it as a demo backup if forwarding is
 not set up. The same tab lists the last 25 imports with their result and
 reason.
 
+## Screenshot or PDF upload
+
+A signed-in user can also add a parcel from a PNG, JPEG or PDF on My parcels.
+It reuses this pipeline; see [upload-import.md](./upload-import.md).
+
 ## Test with curl
 
 ```bash

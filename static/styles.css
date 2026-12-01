@@ -513,3 +513,9 @@ button.copy-code:hover { border-color: var(--accent); color: #fff; background: #
     transition-duration: .01ms !important; scroll-behavior: auto !important;
   }
 }
+
+.upload-form { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; }
+.upload-form label { font-weight: 600; font-size: 14px; }
+.upload-form input[type="file"] { max-width: 100%; font-size: 14px; }
+#upload-heading { margin: 0 0 4px; font-size: 16px; }
+.parcel-card + .table-scroll, .parcel-card + .parcel-card { margin-top: 16px; }
