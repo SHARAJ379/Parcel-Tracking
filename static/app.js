@@ -338,6 +338,17 @@ document.querySelectorAll("[data-assistant-form]").forEach((form) => {
   const status = document.querySelector("[data-assistant-status]");
   if (!SpeechRecognition || !micButton || !langSelect || !input) return;
 
+  // Speech gives "demo parcel 001" and "1234 5678 9012"; tracking IDs need
+  // "DEMO-PARCEL-001" and "123456789012". Only the spoken text is changed.
+  function normalizeSpokenText(text) {
+    return text
+      .replace(/\bdemo[\s-]*parcels?[\s-]*(\d(?:[\s-]?\d){0,2})(?!\d)/gi,
+        (match, digits) => `DEMO-PARCEL-${digits.replace(/\D/g, "").padStart(3, "0")}`)
+      // Digit groups split by spaces join up when they make 8+ digits (AWB numbers).
+      .replace(/(?<![\w-])\d+(?: \d+)+(?![\w-])/g,
+        (match) => (match.replace(/ /g, "").length >= 8 ? match.replace(/ /g, "") : match));
+  }
+
   micButton.hidden = false;
   langSelect.hidden = false;
   let recognition = null;
@@ -362,7 +373,8 @@ document.querySelectorAll("[data-assistant-form]").forEach((form) => {
     recognition.onresult = (event) => {
       let spoken = "";
       for (let i = 0; i < event.results.length; i += 1) spoken += event.results[i][0].transcript;
-      input.value = startText ? `${startText} ${spoken.trim()}` : spoken.trim();
+      spoken = normalizeSpokenText(spoken.trim());
+      input.value = startText ? `${startText} ${spoken}` : spoken;
       input.dispatchEvent(new Event("input")); // resize the box
     };
     recognition.onerror = (event) => {
